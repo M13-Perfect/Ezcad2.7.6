@@ -64,10 +64,29 @@ def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _clone_settings(settings: Settings) -> Settings:
+    return Settings(
+        ezcad_exe=settings.ezcad_exe,
+        material_root=settings.material_root,
+        rules=[
+            LayoutRule(
+                keyword=rule.keyword,
+                x=rule.x,
+                y=rule.y,
+                width=rule.width,
+                height=rule.height,
+                rotation=rule.rotation,
+                note=rule.note,
+            )
+            for rule in settings.rules
+        ],
+    )
+
+
 def load_settings(path: str | Path = DEFAULT_CONFIG_PATH) -> Settings:
     config_path = Path(path)
     if not config_path.exists():
-        return DEFAULT_SETTINGS
+        return _clone_settings(DEFAULT_SETTINGS)
 
     data = json.loads(config_path.read_text(encoding="utf-8"))
     return Settings(
