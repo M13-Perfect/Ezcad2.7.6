@@ -35,6 +35,17 @@ class RuleTests(unittest.TestCase):
         self.assertTrue(matches[0].is_blocked)
         self.assertEqual(matches[0].status, "missing rule")
 
+    def test_blank_keywords_do_not_match_material(self):
+        material = MaterialFile(path="C:/materials/A123_front.png", file_type=FileType.BITMAP)
+        empty_rule = LayoutRule(keyword="", x=1, y=2, width=3, height=4)
+        blank_rule = LayoutRule(keyword="   ", x=5, y=6, width=7, height=8)
+
+        matches = apply_layout_rules([material], [empty_rule, blank_rule])
+
+        self.assertIsNone(matches[0].rule)
+        self.assertTrue(matches[0].is_blocked)
+        self.assertEqual(matches[0].status, "missing rule")
+
     def test_unsupported_material_blocks_import_even_with_matching_rule(self):
         material = MaterialFile(path="C:/materials/A123_front.txt", file_type=FileType.UNSUPPORTED)
         rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
