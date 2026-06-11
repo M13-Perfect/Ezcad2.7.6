@@ -1,0 +1,78 @@
+import unittest
+
+from ezcad_auto_layout.models import FileType, LayoutRule, MaterialFile
+from ezcad_auto_layout.rules import apply_layout_rules, has_blocked_matches
+
+
+class RuleTests(unittest.TestCase):
+    def test_apply_layout_rules_matches_filename_keyword_and_marks_ready(self):
+        material = MaterialFile(path="C:/materials/A123_front.png", file_type=FileType.BITMAP)
+        rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+
+        matches = apply_layout_rules([material], [rule])
+
+        self.assertEqual(len(matches), 1)
+        self.assertIs(matches[0].material, material)
+        self.assertIs(matches[0].rule, rule)
+        self.assertEqual(matches[0].status, "ready")
+
+    def test_matching_is_case_insensitive_and_uses_normalized_keyword(self):
+        material = MaterialFile(path="C:/materials/A123_FRONT.png", file_type=FileType.BITMAP)
+        rule = LayoutRule(keyword=" Front ", x=1, y=2, width=3, height=4)
+
+        matches = apply_layout_rules([material], [rule])
+
+        self.assertIs(matches[0].rule, rule)
+        self.assertEqual(matches[0].status, "ready")
+
+    def test_missing_matching_rule_marks_row_blocked(self):
+        material = MaterialFile(path="C:/materials/A123_side.png", file_type=FileType.VECTOR)
+        rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+
+        matches = apply_layout_rules([material], [rule])
+
+        self.assertIsNone(matches[0].rule)
+        self.assertTrue(matches[0].is_blocked)
+        self.assertEqual(matches[0].status, "missing rule")
+
+    def test_unsupported_material_blocks_import_even_with_matching_rule(self):
+        material = MaterialFile(path="C:/materials/A123_front.txt", file_type=FileType.UNSUPPORTED)
+        rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+
+        matches = apply_layout_rules([material], [rule])
+
+        self.assertIsNone(matches[0].rule)
+        self.assertTrue(matches[0].is_blocked)
+        self.assertEqual(matches[0].status, "unsupported")
+
+    def test_has_blocked_matches_reports_any_blocked_match(self):
+        ready_material = MaterialFile(path="C:/materials/A123_front.png", file_type=FileType.BITMAP)
+        blocked_material = MaterialFile(path="C:/materials/A123_side.png", file_type=FileType.BITMAP)
+        rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+
+        matches = apply_layout_rules([ready_material, blocked_material], [rule])
+
+        self.assertTrue(has_blocked_matches(matches))
+
+    def test_has_blocked_matches_reports_false_when_all_ready(self):
+        front_material = MaterialFile(path="C:/materials/A123_front.png", file_type=FileType.BITMAP)
+        back_material = MaterialFile(path="C:/materials/A123_back.dxf", file_type=FileType.VECTOR)
+        front_rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+        back_rule = LayoutRule(keyword="back", x=5, y=6, width=7, height=8)
+
+        matches = apply_layout_rules([front_material, back_material], [front_rule, back_rule])
+
+        self.assertFalse(has_blocked_matches(matches))
+
+    def test_first_matching_rule_wins(self):
+        material = MaterialFile(path="C:/materials/A123_front_logo.png", file_type=FileType.BITMAP)
+        front_rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+        logo_rule = LayoutRule(keyword="logo", x=5, y=6, width=7, height=8)
+
+        matches = apply_layout_rules([material], [front_rule, logo_rule])
+
+        self.assertIs(matches[0].rule, front_rule)
+
+
+if __name__ == "__main__":
+    unittest.main()
