@@ -59,6 +59,11 @@ def build_import_actions(matches: list[LayoutMatch]) -> list[ImportAction]:
     return actions
 
 
+def _is_ezcad_window_title(title: str) -> bool:
+    normalized = title.casefold()
+    return "ezcad" in normalized and "auto layout" not in normalized
+
+
 class EzcadAutomation:
     def __init__(self, ezcad_exe: str):
         self.ezcad_exe = ezcad_exe
@@ -79,7 +84,7 @@ class EzcadAutomation:
 
             title = ctypes.create_unicode_buffer(_WINDOW_TITLE_BUFFER_LENGTH)
             user32.GetWindowTextW(hwnd, title, len(title))
-            if "ezcad" in title.value.casefold():
+            if _is_ezcad_window_title(title.value):
                 found_hwnd.append(hwnd)
                 return False
             return True

@@ -97,6 +97,35 @@ class AutomationTests(unittest.TestCase):
 
             self.assertEqual(automation.find_ezcad_window(), 303)
 
+    def test_find_ezcad_window_skips_auto_layout_helper_window(self):
+        class FakeUser32:
+            def __init__(self):
+                self.windows = [
+                    (111, True, "EZCAD Auto Layout"),
+                    (222, True, "Order - EzCad2"),
+                ]
+
+            def EnumWindows(self, callback, lparam):
+                for hwnd, _visible, _title in self.windows:
+                    if not callback(hwnd, lparam):
+                        break
+                return 1
+
+            def IsWindowVisible(self, hwnd):
+                return next(visible for candidate, visible, _title in self.windows if candidate == hwnd)
+
+            def GetWindowTextW(self, hwnd, buffer, max_count):
+                title = next(title for candidate, _visible, title in self.windows if candidate == hwnd)
+                buffer.value = title[: max_count - 1]
+                return len(buffer.value)
+
+        with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
+            windll.user32 = FakeUser32()
+
+            automation = EzcadAutomation("C:/ezcad/EZCAD2.exe")
+
+            self.assertEqual(automation.find_ezcad_window(), 222)
+
     def test_focus_ezcad_window_raises_when_window_not_found(self):
         class MissingWindowAutomation(EzcadAutomation):
             def find_ezcad_window(self):
