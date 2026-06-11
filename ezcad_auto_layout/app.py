@@ -11,12 +11,20 @@ from .rules import apply_layout_rules, has_blocked_matches
 from .search import find_materials
 
 
+_STALE_RESULTS_TITLE = "\u641c\u7d22\u7ed3\u679c\u5df2\u8fc7\u671f"
+_STALE_RESULTS_MESSAGE = "\u8bf7\u91cd\u65b0\u641c\u7d22\u7d20\u6750"
+RuleSignature = tuple[tuple[str, float, float, float, float, float, str], ...]
+
+
 class AutoLayoutApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("EZCAD Auto Layout")
         self.settings = load_settings(DEFAULT_CONFIG_PATH)
         self.matches: list[LayoutMatch] = []
+        self.last_search_order = ""
+        self.last_material_root = ""
+        self.last_rule_signature: RuleSignature = ()
 
         self.order_var = tk.StringVar(master=root)
         self.material_root_var = tk.StringVar(master=root, value=self.settings.material_root)
@@ -206,8 +214,12 @@ class AutoLayoutApp:
             messagebox.showwarning("规则无效", str(exc))
             return
 
-        materials = find_materials(self.material_root_var.get().strip(), order_number)
+        material_root = self.material_root_var.get().strip()
+        materials = find_materials(material_root, order_number)
         self.matches = apply_layout_rules(materials, rules)
+        self.last_search_order = order_number
+        self.last_material_root = material_root
+        self.last_rule_signature = self._rule_signature(rules)
         self._refresh_results()
         if not self.matches:
             messagebox.showinfo("未找到素材", "没有找到匹配素材")
@@ -310,11 +322,26 @@ class AutoLayoutApp:
         if not self.matches:
             messagebox.showwarning("没有素材", "请先搜索素材")
             return
+        try:
+            current_rules = self._rules_from_table()
+        except ValueError as exc:
+            messagebox.showwarning("\u89c4\u5219\u65e0\u6548", str(exc))
+            return
+
+        order_number = self.order_var.get().strip()
+        material_root = self.material_root_var.get().strip()
+        if (
+            order_number != self.last_search_order
+            or material_root != self.last_material_root
+            or self._rule_signature(current_rules) != self.last_rule_signature
+        ):
+            messagebox.showwarning(_STALE_RESULTS_TITLE, _STALE_RESULTS_MESSAGE)
+            return
+
         if has_blocked_matches(self.matches):
             messagebox.showwarning("无法导入", "存在未匹配规则或不支持的素材")
             return
 
-        order_number = self.order_var.get().strip()
         lines = [f"订单号: {order_number}", ""]
         for match in self.matches:
             if match.rule is None:
@@ -322,7 +349,7 @@ class AutoLayoutApp:
             rule = match.rule
             lines.append(
                 (
-                    f"{match.material.name} -> {rule.keyword} "
+                    f"{match.material.path} [{match.material.file_type.value}] -> {rule.keyword} "
                     f"(x={self._format_number(rule.x)}, y={self._format_number(rule.y)}, "
                     f"width={self._format_number(rule.width)}, height={self._format_number(rule.height)}, "
                     f"rotation={self._format_number(rule.rotation)})"
@@ -332,7 +359,11 @@ class AutoLayoutApp:
             return
 
         try:
-            settings = self._current_settings()
+            settings = Settings(
+                ezcad_exe=self.ezcad_exe_var.get().strip(),
+                material_root=material_root,
+                rules=current_rules,
+            )
             save_settings(DEFAULT_CONFIG_PATH, settings)
             self.settings = settings
             actions = build_import_actions(self.matches)
@@ -354,3 +385,18 @@ class AutoLayoutApp:
     @staticmethod
     def _format_number(value: float) -> str:
         return f"{value:g}"
+
+    @staticmethod
+    def _rule_signature(rules: list[LayoutRule]) -> RuleSignature:
+        return tuple(
+            (
+                rule.keyword,
+                rule.x,
+                rule.y,
+                rule.width,
+                rule.height,
+                rule.rotation,
+                rule.note,
+            )
+            for rule in rules
+        )
