@@ -3,7 +3,7 @@ from enum import Enum
 from pathlib import Path
 
 
-class FileType(Enum):
+class FileType(str, Enum):
     BITMAP = "bitmap"
     VECTOR = "vector"
     UNSUPPORTED = "unsupported"
@@ -57,16 +57,16 @@ class MaterialFile:
 
 @dataclass(frozen=True)
 class LayoutMatch:
-    material_file: MaterialFile
+    material: MaterialFile
     rule: LayoutRule | None = None
 
     @property
     def is_blocked(self) -> bool:
-        return self.rule is None or self.material_file.file_type is FileType.UNSUPPORTED
+        return self.rule is None or self.material.file_type is FileType.UNSUPPORTED
 
     @property
     def status(self) -> str:
-        if self.material_file.file_type is FileType.UNSUPPORTED:
+        if self.material.file_type is FileType.UNSUPPORTED:
             return "unsupported"
         if self.rule is None:
             return "missing rule"

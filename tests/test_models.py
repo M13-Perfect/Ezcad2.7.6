@@ -4,6 +4,7 @@ from ezcad_auto_layout.models import (
     BITMAP_EXTENSIONS,
     VECTOR_EXTENSIONS,
     FileType,
+    LayoutMatch,
     LayoutRule,
     MaterialFile,
     classify_extension,
@@ -32,6 +33,11 @@ class ModelTests(unittest.TestCase):
     def test_material_file_exposes_display_name(self):
         item = MaterialFile(path="C:/materials/ORDER_front.PNG", file_type=FileType.BITMAP)
         self.assertEqual(item.name, "ORDER_front.PNG")
+
+    def test_layout_match_exposes_material(self):
+        item = MaterialFile(path="C:/materials/ORDER_front.PNG", file_type=FileType.BITMAP)
+        match = LayoutMatch(material=item, rule=None)
+        self.assertIs(match.material, item)
 
 
 if __name__ == "__main__":
