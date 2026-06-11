@@ -24,6 +24,8 @@ _VK_BY_NAME = {
 
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
+_SW_RESTORE = 9
+_WINDOW_TITLE_BUFFER_LENGTH = 512
 
 
 @dataclass(frozen=True)
@@ -62,15 +64,57 @@ class EzcadAutomation:
         self.ezcad_exe = ezcad_exe
         self.process: subprocess.Popen[str] | None = None
 
+    def find_ezcad_window(self) -> int | None:
+        user32 = ctypes.windll.user32
+        found_hwnd: list[int] = []
+        callback_type = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+            wintypes.BOOL,
+            wintypes.HWND,
+            wintypes.LPARAM,
+        )
+
+        def enum_window(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+
+            title = ctypes.create_unicode_buffer(_WINDOW_TITLE_BUFFER_LENGTH)
+            user32.GetWindowTextW(hwnd, title, len(title))
+            if "ezcad" in title.value.casefold():
+                found_hwnd.append(hwnd)
+                return False
+            return True
+
+        callback = callback_type(enum_window)
+        user32.EnumWindows(callback, 0)
+        if not found_hwnd:
+            return None
+        return found_hwnd[0]
+
+    def focus_ezcad_window(self) -> None:
+        hwnd = self.find_ezcad_window()
+        if hwnd is None:
+            raise RuntimeError("EZCAD window not found")
+
+        user32 = ctypes.windll.user32
+        user32.ShowWindow(hwnd, _SW_RESTORE)
+        if not user32.SetForegroundWindow(hwnd):
+            raise RuntimeError("Failed to activate EZCAD window")
+
     def ensure_started(self) -> None:
+        if self.find_ezcad_window() is not None:
+            self.focus_ezcad_window()
+            return
+
         exe_path = Path(self.ezcad_exe)
         if not exe_path.exists():
             raise FileNotFoundError(self.ezcad_exe)
         self.process = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
         time.sleep(2)
+        self.focus_ezcad_window()
 
     def import_files(self, actions: list[ImportAction]) -> None:
         for action in actions:
+            self.focus_ezcad_window()
             self._send_hotkey(action.hotkey)
             time.sleep(0.5)
             self._paste_file_path_and_confirm(action.file_path)
