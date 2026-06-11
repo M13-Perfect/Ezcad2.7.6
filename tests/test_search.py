@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ezcad_auto_layout.models import FileType
 from ezcad_auto_layout.search import find_materials
@@ -20,6 +21,19 @@ class SearchTests(unittest.TestCase):
 
             self.assertEqual([item.name for item in results], ["A123_front.png", "A123_back.dxf"])
             self.assertEqual([item.file_type for item in results], [FileType.BITMAP, FileType.VECTOR])
+
+    def test_find_materials_sorts_independently_of_traversal_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            z_path = root / "Z999_second.png"
+            z_path.write_bytes(b"fake")
+            a_path = root / "A999_first.png"
+            a_path.write_bytes(b"fake")
+
+            with patch.object(Path, "rglob", return_value=[z_path, a_path]):
+                results = find_materials(root, "999")
+
+            self.assertEqual([item.name for item in results], ["A999_first.png", "Z999_second.png"])
 
     def test_find_materials_includes_unsupported_matching_files(self):
         with tempfile.TemporaryDirectory() as tmp:
