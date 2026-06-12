@@ -1,9 +1,11 @@
 import tkinter as tk
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from ezcad_auto_layout.app import AutoLayoutApp
 from ezcad_auto_layout.config import Settings
+from ezcad_auto_layout.ezcad_automation import ImportAction
 from ezcad_auto_layout.models import FileType, LayoutMatch, LayoutRule, MaterialFile
 
 
@@ -115,6 +117,31 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_stale_material_root_blocks_import(self):
+        root, app = self._build_app()
+        try:
+            self._run_successful_search(app)
+            app.material_root_var.set("C:/other-materials")
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True) as askokcancel,
+                patch("ezcad_auto_layout.app.save_settings") as save_settings,
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation,
+            ):
+                app.confirm_and_import()
+
+            showwarning.assert_called_once()
+            self.assertEqual(showwarning.call_args.args[0], STALE_TITLE)
+            askokcancel.assert_not_called()
+            save_settings.assert_not_called()
+            build_import_actions.assert_not_called()
+            automation.assert_not_called()
+        finally:
+            root.destroy()
+
     def test_stale_rules_block_import_after_successful_search(self):
         root, app = self._build_app()
         try:
@@ -138,6 +165,96 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             save_settings.assert_not_called()
             build_import_actions.assert_not_called()
             automation.assert_not_called()
+        finally:
+            root.destroy()
+
+    def test_search_materials_populates_ready_and_blocked_rows(self):
+        root, app = self._build_app()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                front = f"{tmp}/A123_front.png"
+                side = f"{tmp}/A123_side.txt"
+                with open(front, "wb") as handle:
+                    handle.write(b"fake")
+                with open(side, "w", encoding="utf-8") as handle:
+                    handle.write("fake")
+
+                app.order_var.set("A123")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            rows = [app.results_tree.item(item, "values") for item in app.results_tree.get_children()]
+            self.assertEqual(len(rows), 2)
+            statuses = {row[7] for row in rows}
+            self.assertEqual(statuses, {"ready", "unsupported"})
+            self.assertEqual(app.last_search_order, "A123")
+        finally:
+            root.destroy()
+
+    def test_confirm_and_import_invokes_automation_after_confirmation(self):
+        root, app = self._build_app()
+        try:
+            match = self._run_successful_search(app)
+            action = ImportAction(
+                file_path=match.material.path,
+                file_type=match.material.file_type,
+                hotkey=("ctrl", "w"),
+            )
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo") as showinfo,
+                patch("ezcad_auto_layout.app.save_settings") as save_settings,
+                patch("ezcad_auto_layout.app.build_import_actions", return_value=[action]) as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                automation = automation_class.return_value
+                app.confirm_and_import()
+
+            save_settings.assert_called_once()
+            build_import_actions.assert_called_once_with(app.matches)
+            automation_class.assert_called_once_with("C:/EZCAD/EzCad2.exe")
+            automation.ensure_started.assert_called_once()
+            automation.import_files.assert_called_once_with([action])
+            showinfo.assert_called_once()
+        finally:
+            root.destroy()
+
+    def test_blank_rule_keyword_is_rejected_before_save(self):
+        root, app = self._build_app()
+        try:
+            rule_item = app.rules_tree.get_children()[0]
+            app.rules_tree.item(rule_item, values=("", "1", "2", "3", "4", "5", "test rule"))
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings") as save_settings,
+            ):
+                app.save_rules()
+
+            showwarning.assert_called_once()
+            self.assertIn("关键词", showwarning.call_args.args[1])
+            save_settings.assert_not_called()
+        finally:
+            root.destroy()
+
+    def test_non_positive_rule_dimensions_are_rejected_before_save(self):
+        root, app = self._build_app()
+        try:
+            rule_item = app.rules_tree.get_children()[0]
+            app.rules_tree.item(rule_item, values=("front", "1", "2", "0", "4", "5", "test rule"))
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings") as save_settings,
+            ):
+                app.save_rules()
+
+            showwarning.assert_called_once()
+            self.assertIn("宽高", showwarning.call_args.args[1])
+            save_settings.assert_not_called()
         finally:
             root.destroy()
 

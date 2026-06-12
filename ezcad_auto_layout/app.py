@@ -186,20 +186,7 @@ class AutoLayoutApp:
         rules: list[LayoutRule] = []
         for item in self.rules_tree.get_children():
             keyword, x, y, width, height, rotation, note = self.rules_tree.item(item, "values")
-            try:
-                rules.append(
-                    LayoutRule(
-                        keyword=str(keyword).strip(),
-                        x=float(x),
-                        y=float(y),
-                        width=float(width),
-                        height=float(height),
-                        rotation=float(rotation),
-                        note=str(note),
-                    )
-                )
-            except ValueError as exc:
-                raise ValueError(f"规则 {keyword or item} 的坐标必须是数字") from exc
+            rules.append(self._rule_from_values(keyword, x, y, width, height, rotation, note))
         return rules
 
     def search_materials(self) -> None:
@@ -270,17 +257,17 @@ class AutoLayoutApp:
 
         def add_rule() -> None:
             try:
-                rule = LayoutRule(
-                    keyword=variables["keyword"].get().strip(),
-                    x=float(variables["x"].get()),
-                    y=float(variables["y"].get()),
-                    width=float(variables["width"].get()),
-                    height=float(variables["height"].get()),
-                    rotation=float(variables["rotation"].get()),
-                    note=variables["note"].get(),
+                rule = self._rule_from_values(
+                    variables["keyword"].get(),
+                    variables["x"].get(),
+                    variables["y"].get(),
+                    variables["width"].get(),
+                    variables["height"].get(),
+                    variables["rotation"].get(),
+                    variables["note"].get(),
                 )
-            except ValueError:
-                messagebox.showwarning("规则无效", "坐标必须是数字", parent=dialog)
+            except ValueError as exc:
+                messagebox.showwarning("规则无效", str(exc), parent=dialog)
                 return
             self.rules_tree.insert(
                 "",
@@ -385,6 +372,39 @@ class AutoLayoutApp:
     @staticmethod
     def _format_number(value: float) -> str:
         return f"{value:g}"
+
+    @staticmethod
+    def _rule_from_values(
+        keyword: object,
+        x: object,
+        y: object,
+        width: object,
+        height: object,
+        rotation: object,
+        note: object,
+    ) -> LayoutRule:
+        normalized_keyword = str(keyword).strip()
+        if not normalized_keyword:
+            raise ValueError("规则关键词不能为空")
+        try:
+            x_value = float(x)
+            y_value = float(y)
+            width_value = float(width)
+            height_value = float(height)
+            rotation_value = float(rotation)
+        except ValueError as exc:
+            raise ValueError(f"规则 {normalized_keyword} 的坐标必须是数字") from exc
+        if width_value <= 0 or height_value <= 0:
+            raise ValueError(f"规则 {normalized_keyword} 的宽高必须大于0")
+        return LayoutRule(
+            keyword=normalized_keyword,
+            x=x_value,
+            y=y_value,
+            width=width_value,
+            height=height_value,
+            rotation=rotation_value,
+            note=str(note),
+        )
 
     @staticmethod
     def _rule_signature(rules: list[LayoutRule]) -> RuleSignature:
