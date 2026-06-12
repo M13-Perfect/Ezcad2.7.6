@@ -13,6 +13,7 @@ from .search import find_materials
 
 _STALE_RESULTS_TITLE = "\u641c\u7d22\u7ed3\u679c\u5df2\u8fc7\u671f"
 _STALE_RESULTS_MESSAGE = "\u8bf7\u91cd\u65b0\u641c\u7d22\u7d20\u6750"
+_CONTROL_KEY_MASK = 0x0004
 RuleSignature = tuple[tuple[str, float, float, float, float, float, str], ...]
 
 
@@ -25,6 +26,8 @@ class AutoLayoutApp:
         self.last_search_order = ""
         self.last_material_root = ""
         self.last_rule_signature: RuleSignature = ()
+        self.result_drag_start_item = ""
+        self.result_drag_base_selection: tuple[str, ...] = ()
 
         self.order_var = tk.StringVar(master=root)
         self.material_root_var = tk.StringVar(master=root, value=self.settings.material_root)
@@ -47,9 +50,11 @@ class AutoLayoutApp:
         form.columnconfigure(1, weight=1)
 
         ttk.Label(form, text="订单号").grid(row=0, column=0, sticky="w", padx=(0, 6), pady=2)
-        order_entry = ttk.Entry(form, textvariable=self.order_var, width=32)
-        order_entry.grid(row=0, column=1, sticky="ew", pady=2)
-        order_entry.bind("<Return>", lambda _event: self.search_materials())
+        self.order_entry = ttk.Entry(form, textvariable=self.order_var, width=32)
+        self.order_entry.grid(row=0, column=1, sticky="ew", pady=2)
+        self.order_entry.bind("<Return>", self._search_from_order_entry)
+        self.order_entry.bind("<KP_Enter>", self._search_from_order_entry)
+        self.order_entry.focus_set()
 
         ttk.Label(form, text="素材目录").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=2)
         ttk.Entry(form, textvariable=self.material_root_var).grid(row=1, column=1, sticky="ew", pady=2)
@@ -87,6 +92,7 @@ class AutoLayoutApp:
             results_frame,
             columns=("type", "rule", "x", "y", "width", "height", "rotation", "status", "path"),
             show="headings",
+            selectmode="extended",
             height=12,
         )
         self._configure_tree(
@@ -104,6 +110,8 @@ class AutoLayoutApp:
             },
         )
         self.results_tree.grid(row=0, column=0, sticky="nsew")
+        self.results_tree.bind("<ButtonPress-1>", self._start_results_drag_selection)
+        self.results_tree.bind("<B1-Motion>", self._extend_results_drag_selection)
         results_scroll = ttk.Scrollbar(results_frame, orient=tk.VERTICAL, command=self.results_tree.yview)
         results_scroll.grid(row=0, column=1, sticky="ns")
         self.results_tree.configure(yscrollcommand=results_scroll.set)
@@ -146,6 +154,10 @@ class AutoLayoutApp:
         for column, (heading, width) in columns.items():
             tree.heading(column, text=heading)
             tree.column(column, width=width, minwidth=50, stretch=column in {"path", "note"})
+
+    def _search_from_order_entry(self, _event: tk.Event | None) -> str:
+        self.search_materials()
+        return "break"
 
     def choose_material_root(self) -> None:
         current = self.material_root_var.get().strip()
@@ -214,7 +226,7 @@ class AutoLayoutApp:
     def _refresh_results(self) -> None:
         for item in self.results_tree.get_children():
             self.results_tree.delete(item)
-        for match in self.matches:
+        for index, match in enumerate(self.matches):
             rule = match.rule
             values = (
                 match.material.file_type.value,
@@ -227,7 +239,35 @@ class AutoLayoutApp:
                 match.status,
                 match.material.path,
             )
-            self.results_tree.insert("", tk.END, values=values)
+            self.results_tree.insert("", tk.END, iid=f"match-{index}", values=values)
+
+    def _start_results_drag_selection(self, event: tk.Event) -> None:
+        item = self.results_tree.identify_row(event.y)
+        self.result_drag_start_item = item
+        self.result_drag_base_selection = tuple(self.results_tree.selection())
+
+    def _extend_results_drag_selection(self, event: tk.Event) -> str | None:
+        if not self.result_drag_start_item:
+            return None
+        current_item = self.results_tree.identify_row(event.y)
+        if not current_item:
+            return None
+
+        children = list(self.results_tree.get_children())
+        try:
+            start_index = children.index(self.result_drag_start_item)
+            current_index = children.index(current_item)
+        except ValueError:
+            return None
+
+        lower, upper = sorted((start_index, current_index))
+        dragged_items = tuple(children[lower : upper + 1])
+        if int(getattr(event, "state", 0)) & _CONTROL_KEY_MASK:
+            selection = tuple(dict.fromkeys((*self.result_drag_base_selection, *dragged_items)))
+        else:
+            selection = dragged_items
+        self.results_tree.selection_set(selection)
+        return "break"
 
     def add_rule_dialog(self) -> None:
         dialog = tk.Toplevel(self.root)
@@ -325,12 +365,17 @@ class AutoLayoutApp:
             messagebox.showwarning(_STALE_RESULTS_TITLE, _STALE_RESULTS_MESSAGE)
             return
 
-        if has_blocked_matches(self.matches):
+        selected_matches = self._selected_result_matches()
+        if not selected_matches:
+            messagebox.showwarning("未选择素材", "请选择要导入的素材")
+            return
+
+        if has_blocked_matches(selected_matches):
             messagebox.showwarning("无法导入", "存在未匹配规则或不支持的素材")
             return
 
         lines = [f"订单号: {order_number}", ""]
-        for match in self.matches:
+        for match in selected_matches:
             if match.rule is None:
                 continue
             rule = match.rule
@@ -353,7 +398,7 @@ class AutoLayoutApp:
             )
             save_settings(DEFAULT_CONFIG_PATH, settings)
             self.settings = settings
-            actions = build_import_actions(self.matches)
+            actions = build_import_actions(selected_matches)
             automation = EzcadAutomation(settings.ezcad_exe)
             automation.ensure_started()
             automation.import_files(actions)
@@ -368,6 +413,18 @@ class AutoLayoutApp:
             material_root=self.material_root_var.get().strip(),
             rules=self._rules_from_table(),
         )
+
+    def _selected_result_matches(self) -> list[LayoutMatch]:
+        selected_items = sorted(self.results_tree.selection(), key=self.results_tree.index)
+        selected_matches: list[LayoutMatch] = []
+        for item in selected_items:
+            try:
+                match_index = int(str(item).removeprefix("match-"))
+            except ValueError:
+                continue
+            if 0 <= match_index < len(self.matches):
+                selected_matches.append(self.matches[match_index])
+        return selected_matches
 
     @staticmethod
     def _format_number(value: float) -> str:

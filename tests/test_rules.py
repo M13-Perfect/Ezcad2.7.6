@@ -84,6 +84,30 @@ class RuleTests(unittest.TestCase):
 
         self.assertIs(matches[0].rule, front_rule)
 
+    def test_numbered_order_files_match_rule_table_order_when_keyword_is_absent(self):
+        first = MaterialFile(path="C:/materials/4042176032-1.dxf", file_type=FileType.VECTOR)
+        second = MaterialFile(path="C:/materials/4042176032-2.png", file_type=FileType.BITMAP)
+        front_rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
+        back_rule = LayoutRule(keyword="back", x=5, y=6, width=7, height=8)
+
+        matches = apply_layout_rules([first, second], [front_rule, back_rule])
+
+        self.assertIs(matches[0].rule, front_rule)
+        self.assertEqual(matches[0].status, "ready")
+        self.assertIs(matches[1].rule, back_rule)
+        self.assertEqual(matches[1].status, "ready")
+
+    def test_numeric_keywords_match_filename_suffix_not_order_number_digits(self):
+        first = MaterialFile(path="C:/materials/4042176032-1.dxf", file_type=FileType.VECTOR)
+        second = MaterialFile(path="C:/materials/4042176032-2.png", file_type=FileType.BITMAP)
+        first_rule = LayoutRule(keyword="1", x=1, y=2, width=3, height=4)
+        second_rule = LayoutRule(keyword="2", x=5, y=6, width=7, height=8)
+
+        matches = apply_layout_rules([first, second], [first_rule, second_rule])
+
+        self.assertIs(matches[0].rule, first_rule)
+        self.assertIs(matches[1].rule, second_rule)
+
 
 if __name__ == "__main__":
     unittest.main()

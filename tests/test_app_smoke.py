@@ -1,6 +1,7 @@
 import tkinter as tk
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from ezcad_auto_layout.app import AutoLayoutApp
@@ -50,6 +51,10 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             app.search_materials()
         return match
 
+    def _select_all_results(self, app: AutoLayoutApp) -> None:
+        for item in app.results_tree.get_children():
+            app.results_tree.selection_add(item)
+
     def test_tk_root_constructs_app_with_isolated_settings_and_tables(self):
         root, app = self._build_app()
         try:
@@ -64,10 +69,43 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_results_table_uses_extended_selection_like_windows_files(self):
+        root, app = self._build_app()
+        try:
+            self.assertEqual(str(app.results_tree.cget("selectmode")), "extended")
+            self.assertTrue(str(app.results_tree.bind("<B1-Motion>")))
+        finally:
+            root.destroy()
+
+    def test_order_entry_binds_main_and_keypad_enter_for_scanner_suffix(self):
+        root, app = self._build_app()
+        try:
+            self.assertTrue(str(app.order_entry.bind("<Return>")))
+            self.assertTrue(str(app.order_entry.bind("<KP_Enter>")))
+        finally:
+            root.destroy()
+
+    def test_scanner_enter_event_runs_search_and_stops_default_entry_handling(self):
+        root, app = self._build_app()
+        try:
+            calls = []
+
+            def record_search() -> None:
+                calls.append(app.order_var.get())
+
+            app.search_materials = record_search
+            app.order_var.set("4042176032")
+
+            self.assertEqual(app._search_from_order_entry(None), "break")
+            self.assertEqual(calls, ["4042176032"])
+        finally:
+            root.destroy()
+
     def test_confirmation_summary_contains_full_path_import_type_rule_and_position(self):
         root, app = self._build_app()
         try:
             match = self._run_successful_search(app)
+            self._select_all_results(app)
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=False) as askokcancel,
@@ -195,6 +233,7 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         root, app = self._build_app()
         try:
             match = self._run_successful_search(app)
+            self._select_all_results(app)
             action = ImportAction(
                 file_path=match.material.path,
                 file_type=match.material.file_type,
@@ -217,6 +256,160 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             automation.ensure_started.assert_called_once()
             automation.import_files.assert_called_once_with([action])
             showinfo.assert_called_once()
+        finally:
+            root.destroy()
+
+    def test_confirm_and_import_requires_selecting_materials(self):
+        root, app = self._build_app()
+        try:
+            self._run_successful_search(app)
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True) as askokcancel,
+                patch("ezcad_auto_layout.app.save_settings") as save_settings,
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                app.confirm_and_import()
+
+            showwarning.assert_called_once()
+            askokcancel.assert_not_called()
+            save_settings.assert_not_called()
+            build_import_actions.assert_not_called()
+            automation_class.assert_not_called()
+        finally:
+            root.destroy()
+
+    def test_confirm_and_import_only_imports_selected_materials(self):
+        settings = Settings(
+            ezcad_exe="C:/EZCAD/EzCad2.exe",
+            material_root="C:/materials",
+            rules=[
+                LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+                LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+            ],
+        )
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch("ezcad_auto_layout.app.load_settings", return_value=settings):
+                app = AutoLayoutApp(root)
+            with tempfile.TemporaryDirectory() as tmp:
+                first = f"{tmp}/4042176032-1.dxf"
+                second = f"{tmp}/4042176032-1.png"
+                third = f"{tmp}/4042176032-2.svg"
+                for path in (first, second, third):
+                    with open(path, "wb") as handle:
+                        handle.write(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            result_items = app.results_tree.get_children()
+            app.results_tree.selection_set(result_items[1], result_items[2])
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                automation = automation_class.return_value
+                app.confirm_and_import()
+
+            selected_matches = build_import_actions.call_args.args[0]
+            self.assertEqual(
+                [Path(match.material.path).name for match in selected_matches],
+                [Path(second).name, Path(third).name],
+            )
+            automation.import_files.assert_called_once_with(build_import_actions.return_value)
+        finally:
+            root.destroy()
+
+    def test_unselected_blocked_materials_do_not_block_selected_ready_imports(self):
+        root, app = self._build_app()
+        try:
+            ready_material = MaterialFile(path="C:/materials/A123_front.png", file_type=FileType.BITMAP)
+            unsupported_material = MaterialFile(path="C:/materials/A123_notes.txt", file_type=FileType.UNSUPPORTED)
+            rule = self._settings().rules[0]
+            app.matches = [
+                LayoutMatch(material=ready_material, rule=rule),
+                LayoutMatch(material=unsupported_material, rule=None),
+            ]
+            app.order_var.set("A123")
+            app.material_root_var.set("C:/materials")
+            app.last_search_order = "A123"
+            app.last_material_root = "C:/materials"
+            app.last_rule_signature = app._rule_signature(app._rules_from_table())
+            app._refresh_results()
+            app.results_tree.selection_set(app.results_tree.get_children()[0])
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                automation = automation_class.return_value
+                app.confirm_and_import()
+
+            selected_matches = build_import_actions.call_args.args[0]
+            self.assertEqual([match.material.path for match in selected_matches], [ready_material.path])
+            showwarning.assert_not_called()
+            automation.import_files.assert_called_once_with(build_import_actions.return_value)
+        finally:
+            root.destroy()
+
+    def test_numbered_order_files_are_ready_and_importable_with_table_order_rules(self):
+        settings = Settings(
+            ezcad_exe="C:/EZCAD/EzCad2.exe",
+            material_root="C:/materials",
+            rules=[
+                LayoutRule(keyword="front", x=0, y=0, width=10, height=10, note="front sample"),
+                LayoutRule(keyword="back", x=20, y=0, width=10, height=10, note="back sample"),
+            ],
+        )
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch("ezcad_auto_layout.app.load_settings", return_value=settings):
+                app = AutoLayoutApp(root)
+            with tempfile.TemporaryDirectory() as tmp:
+                first = f"{tmp}/4042176032-1.dxf"
+                second = f"{tmp}/4042176032-2.png"
+                with open(first, "wb") as handle:
+                    handle.write(b"fake")
+                with open(second, "wb") as handle:
+                    handle.write(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            rows = [app.results_tree.item(item, "values") for item in app.results_tree.get_children()]
+            self.assertEqual([row[1] for row in rows], ["front", "back"])
+            self.assertEqual({row[7] for row in rows}, {"ready"})
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                automation = automation_class.return_value
+                self._select_all_results(app)
+                app.confirm_and_import()
+
+            actions = automation.import_files.call_args.args[0]
+            self.assertEqual(len(actions), 2)
+            self.assertEqual(actions[0].file_type, FileType.VECTOR)
+            self.assertEqual(actions[1].file_type, FileType.BITMAP)
         finally:
             root.destroy()
 

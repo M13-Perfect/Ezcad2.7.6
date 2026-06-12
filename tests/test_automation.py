@@ -168,14 +168,54 @@ class AutomationTests(unittest.TestCase):
 
         automation = ExistingWindowAutomation(__file__)
 
-        with (
-            patch("ezcad_auto_layout.ezcad_automation.subprocess.Popen") as popen,
-            patch("ezcad_auto_layout.ezcad_automation.time.sleep"),
-        ):
+        with patch.object(automation, "_start_ezcad_process") as start_ezcad_process:
             automation.ensure_started()
 
-        popen.assert_not_called()
+        start_ezcad_process.assert_not_called()
         self.assertEqual(automation.focus_calls, 1)
+
+    def test_ensure_started_starts_with_shell_execute_and_waits_for_window(self):
+        class StartingWindowAutomation(EzcadAutomation):
+            def __init__(self, ezcad_exe):
+                super().__init__(ezcad_exe, startup_timeout=3, poll_interval=0.1)
+                self.started = False
+                self.focus_calls = 0
+
+            def find_ezcad_window(self):
+                return 303 if self.started else None
+
+            def _start_ezcad_process(self, exe_path):
+                self.started = True
+
+            def focus_ezcad_window(self):
+                self.focus_calls += 1
+
+        automation = StartingWindowAutomation(__file__)
+
+        with patch("ezcad_auto_layout.ezcad_automation.time.sleep") as sleep:
+            automation.ensure_started()
+
+        sleep.assert_not_called()
+        self.assertEqual(automation.focus_calls, 1)
+
+    def test_ensure_started_reports_timeout_when_started_process_has_no_window(self):
+        class NoWindowAutomation(EzcadAutomation):
+            def __init__(self, ezcad_exe):
+                super().__init__(ezcad_exe, startup_timeout=0, poll_interval=0)
+                self.start_calls = 0
+
+            def find_ezcad_window(self):
+                return None
+
+            def _start_ezcad_process(self, exe_path):
+                self.start_calls += 1
+
+        automation = NoWindowAutomation(__file__)
+
+        with self.assertRaisesRegex(RuntimeError, "EZCAD window not found after startup"):
+            automation.ensure_started()
+
+        self.assertEqual(automation.start_calls, 1)
 
     def test_ensure_started_checks_window_before_missing_exe_error(self):
         class MissingWindowAutomation(EzcadAutomation):

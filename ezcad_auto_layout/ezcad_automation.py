@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ctypes
-import subprocess
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -25,6 +24,8 @@ _VK_BY_NAME = {
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
 _SW_RESTORE = 9
+_SW_SHOWNORMAL = 1
+_SHELL_EXECUTE_SUCCESS_THRESHOLD = 32
 _WINDOW_TITLE_BUFFER_LENGTH = 512
 
 
@@ -65,9 +66,10 @@ def _is_ezcad_window_title(title: str) -> bool:
 
 
 class EzcadAutomation:
-    def __init__(self, ezcad_exe: str):
+    def __init__(self, ezcad_exe: str, startup_timeout: float = 20.0, poll_interval: float = 0.25):
         self.ezcad_exe = ezcad_exe
-        self.process: subprocess.Popen[str] | None = None
+        self.startup_timeout = startup_timeout
+        self.poll_interval = poll_interval
 
     def find_ezcad_window(self) -> int | None:
         user32 = ctypes.windll.user32
@@ -113,9 +115,28 @@ class EzcadAutomation:
         exe_path = Path(self.ezcad_exe)
         if not exe_path.exists():
             raise FileNotFoundError(self.ezcad_exe)
-        self.process = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
-        time.sleep(2)
-        self.focus_ezcad_window()
+        self._start_ezcad_process(exe_path)
+
+        deadline = time.monotonic() + self.startup_timeout
+        while time.monotonic() <= deadline:
+            if self.find_ezcad_window() is not None:
+                self.focus_ezcad_window()
+                return
+            time.sleep(self.poll_interval)
+        raise RuntimeError("EZCAD window not found after startup")
+
+    def _start_ezcad_process(self, exe_path: Path) -> None:
+        shell32 = ctypes.windll.shell32
+        result = shell32.ShellExecuteW(
+            None,
+            "open",
+            str(exe_path),
+            None,
+            str(exe_path.parent),
+            _SW_SHOWNORMAL,
+        )
+        if result <= _SHELL_EXECUTE_SUCCESS_THRESHOLD:
+            raise OSError(f"Failed to start EZCAD: ShellExecuteW returned {result}")
 
     def import_files(self, actions: list[ImportAction]) -> None:
         for action in actions:
