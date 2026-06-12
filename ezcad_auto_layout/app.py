@@ -93,7 +93,7 @@ class AutoLayoutApp:
         actions = ttk.Frame(container)
         actions.grid(row=1, column=0, sticky="ew", pady=(8, 8))
         ttk.Button(actions, text="保存规则", command=self.save_rules).pack(side="left")
-        ttk.Button(actions, text="确认导入", command=self.confirm_and_import).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="导入", command=self.confirm_and_import).pack(side="left", padx=(6, 0))
 
         panes = ttk.PanedWindow(container, orient=tk.VERTICAL)
         panes.grid(row=2, column=0, sticky="nsew")

@@ -27,6 +27,8 @@ _SW_RESTORE = 9
 _SW_SHOWNORMAL = 1
 _SHELL_EXECUTE_SUCCESS_THRESHOLD = 32
 _WINDOW_TITLE_BUFFER_LENGTH = 512
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_PROCESS_IMAGE_BUFFER_LENGTH = 32768
 
 
 @dataclass(frozen=True)
@@ -72,8 +74,12 @@ class EzcadAutomation:
         self.poll_interval = poll_interval
 
     def find_ezcad_window(self) -> int | None:
+        # Customized EZCAD builds often rename the window title, so match by
+        # the owning process executable first and fall back to the title.
         user32 = ctypes.windll.user32
-        found_hwnd: list[int] = []
+        target_exe = Path(self.ezcad_exe).name.casefold()
+        process_matches: list[int] = []
+        title_matches: list[int] = []
         callback_type = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
             wintypes.BOOL,
             wintypes.HWND,
@@ -86,16 +92,46 @@ class EzcadAutomation:
 
             title = ctypes.create_unicode_buffer(_WINDOW_TITLE_BUFFER_LENGTH)
             user32.GetWindowTextW(hwnd, title, len(title))
-            if _is_ezcad_window_title(title.value):
-                found_hwnd.append(hwnd)
+            if "auto layout" in title.value.casefold():
+                return True
+            image_name = Path(self._window_process_image(hwnd)).name.casefold()
+            if target_exe and image_name == target_exe:
+                process_matches.append(hwnd)
                 return False
+            if _is_ezcad_window_title(title.value):
+                title_matches.append(hwnd)
             return True
 
         callback = callback_type(enum_window)
         user32.EnumWindows(callback, 0)
-        if not found_hwnd:
-            return None
-        return found_hwnd[0]
+        if process_matches:
+            return process_matches[0]
+        if title_matches:
+            return title_matches[0]
+        return None
+
+    def _window_process_image(self, hwnd: int) -> str:
+        """Full executable path of the process owning hwnd, or "" if unavailable."""
+        try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value:
+                return ""
+            handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if not handle:
+                return ""
+            try:
+                buffer = ctypes.create_unicode_buffer(_PROCESS_IMAGE_BUFFER_LENGTH)
+                size = wintypes.DWORD(len(buffer))
+                if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                    return ""
+                return buffer.value
+            finally:
+                kernel32.CloseHandle(handle)
+        except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+            return ""
 
     def focus_ezcad_window(self) -> None:
         hwnd = self.find_ezcad_window()
