@@ -4,6 +4,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
 from ezcad_auto_layout.app import AutoLayoutApp
 from ezcad_auto_layout.config import Settings
 from ezcad_auto_layout.ezcad_automation import ImportAction
@@ -11,6 +16,9 @@ from ezcad_auto_layout.models import FileType, LayoutMatch, LayoutRule, Material
 
 
 STALE_TITLE = "\u641c\u7d22\u7ed3\u679c\u5df2\u8fc7\u671f"
+RULE_COLUMN = 2
+X_COLUMN = 3
+STATUS_COLUMN = 8
 
 
 class AutoLayoutAppSmokeTests(unittest.TestCase):
@@ -51,9 +59,9 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             app.search_materials()
         return match
 
-    def _select_all_results(self, app: AutoLayoutApp) -> None:
-        for item in app.results_tree.get_children():
-            app.results_tree.selection_add(item)
+    def _uncheck_all_results(self, app: AutoLayoutApp) -> None:
+        for item in list(app.checked_items):
+            app._toggle_import_check(item)
 
     def test_tk_root_constructs_app_with_isolated_settings_and_tables(self):
         root, app = self._build_app()
@@ -69,11 +77,32 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_results_table_uses_extended_selection_like_windows_files(self):
+    def test_results_table_has_import_checkbox_column_and_preview_selection(self):
         root, app = self._build_app()
         try:
-            self.assertEqual(str(app.results_tree.cget("selectmode")), "extended")
-            self.assertTrue(str(app.results_tree.bind("<B1-Motion>")))
+            self.assertEqual(str(app.results_tree.cget("selectmode")), "browse")
+            self.assertIn("import", app.results_tree.cget("columns"))
+            self.assertTrue(str(app.results_tree.bind("<<TreeviewSelect>>")))
+            self.assertFalse(str(app.results_tree.bind("<B1-Motion>")))
+        finally:
+            root.destroy()
+
+    def test_search_button_sits_in_form_row_zero_next_to_order_entry(self):
+        root, app = self._build_app()
+        try:
+            self.assertEqual(app.search_button.cget("text"), "搜索")
+            info = app.search_button.grid_info()
+            self.assertEqual(int(info["row"]), 0)
+            self.assertEqual(int(info["column"]), 2)
+        finally:
+            root.destroy()
+
+    def test_search_selects_order_text_so_next_scan_overwrites(self):
+        root, app = self._build_app()
+        try:
+            self._run_successful_search(app)
+            self.assertTrue(app.order_entry.selection_present())
+            self.assertEqual(app.order_entry.selection_get(), "A123")
         finally:
             root.destroy()
 
@@ -105,7 +134,6 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         root, app = self._build_app()
         try:
             match = self._run_successful_search(app)
-            self._select_all_results(app)
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=False) as askokcancel,
@@ -223,9 +251,19 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
 
             rows = [app.results_tree.item(item, "values") for item in app.results_tree.get_children()]
             self.assertEqual(len(rows), 2)
-            statuses = {row[7] for row in rows}
+            statuses = {row[STATUS_COLUMN] for row in rows}
             self.assertEqual(statuses, {"ready", "unsupported"})
             self.assertEqual(app.last_search_order, "A123")
+
+            items = app.results_tree.get_children()
+            checks = {app.results_tree.set(item, "import") for item in items}
+            self.assertEqual(checks, {"☑", "☐"})
+            ready_items = [
+                item
+                for item in items
+                if app.results_tree.set(item, "status") == "ready"
+            ]
+            self.assertEqual(set(ready_items), app.checked_items)
         finally:
             root.destroy()
 
@@ -233,7 +271,6 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         root, app = self._build_app()
         try:
             match = self._run_successful_search(app)
-            self._select_all_results(app)
             action = ImportAction(
                 file_path=match.material.path,
                 file_type=match.material.file_type,
@@ -259,10 +296,11 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_confirm_and_import_requires_selecting_materials(self):
+    def test_confirm_and_import_requires_checked_materials(self):
         root, app = self._build_app()
         try:
             self._run_successful_search(app)
+            self._uncheck_all_results(app)
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
@@ -282,7 +320,7 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_confirm_and_import_only_imports_selected_materials(self):
+    def test_confirm_and_import_only_imports_checked_materials(self):
         settings = Settings(
             ezcad_exe="C:/EZCAD/EzCad2.exe",
             material_root="C:/materials",
@@ -309,7 +347,7 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 app.search_materials()
 
             result_items = app.results_tree.get_children()
-            app.results_tree.selection_set(result_items[1], result_items[2])
+            app._toggle_import_check(result_items[0])
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
@@ -346,7 +384,6 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             app.last_material_root = "C:/materials"
             app.last_rule_signature = app._rule_signature(app._rules_from_table())
             app._refresh_results()
-            app.results_tree.selection_set(app.results_tree.get_children()[0])
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
@@ -393,8 +430,8 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 app.search_materials()
 
             rows = [app.results_tree.item(item, "values") for item in app.results_tree.get_children()]
-            self.assertEqual([row[1] for row in rows], ["front", "back"])
-            self.assertEqual({row[7] for row in rows}, {"ready"})
+            self.assertEqual([row[RULE_COLUMN] for row in rows], ["front", "back"])
+            self.assertEqual({row[STATUS_COLUMN] for row in rows}, {"ready"})
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
@@ -403,7 +440,6 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
             ):
                 automation = automation_class.return_value
-                self._select_all_results(app)
                 app.confirm_and_import()
 
             actions = automation.import_files.call_args.args[0]
@@ -448,6 +484,110 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             showwarning.assert_called_once()
             self.assertIn("宽高", showwarning.call_args.args[1])
             save_settings.assert_not_called()
+        finally:
+            root.destroy()
+
+    def test_rule_changes_reapply_to_results_without_research(self):
+        root, app = self._build_app()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                front = f"{tmp}/A123_front.png"
+                with open(front, "wb") as handle:
+                    handle.write(b"fake")
+
+                app.order_var.set("A123")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+                rule_item = app.rules_tree.get_children()[0]
+                app.rules_tree.item(rule_item, values=("front", "7", "2", "3", "4", "5", "test rule"))
+                app._on_rules_changed()
+
+                row = app.results_tree.item(app.results_tree.get_children()[0], "values")
+                self.assertEqual(row[X_COLUMN], "7")
+
+                with (
+                    patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=False) as askokcancel,
+                    patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                    patch("ezcad_auto_layout.app.save_settings"),
+                ):
+                    app.confirm_and_import()
+
+                showwarning.assert_not_called()
+                askokcancel.assert_called_once()
+        finally:
+            root.destroy()
+
+    def test_rules_tree_supports_double_click_editing(self):
+        root, app = self._build_app()
+        try:
+            self.assertTrue(str(app.rules_tree.bind("<Double-1>")))
+            self.assertTrue(hasattr(app, "edit_selected_rule"))
+        finally:
+            root.destroy()
+
+    def test_vector_preview_falls_back_to_sibling_png(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vector = Path(tmp) / "4042176032-1.dxf"
+            bitmap = Path(tmp) / "4042176032-1.png"
+            vector.write_bytes(b"fake")
+            bitmap.write_bytes(b"fake")
+
+            source = AutoLayoutApp._resolve_preview_source(vector, FileType.VECTOR)
+            self.assertEqual(source, bitmap)
+
+            lonely = Path(tmp) / "4042176032-2.dxf"
+            lonely.write_bytes(b"fake")
+            self.assertIsNone(AutoLayoutApp._resolve_preview_source(lonely, FileType.VECTOR))
+
+    def test_duplicate_filenames_are_highlighted(self):
+        root, app = self._build_app()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                sub1 = Path(tmp) / "sub1"
+                sub2 = Path(tmp) / "sub2"
+                sub1.mkdir()
+                sub2.mkdir()
+                (sub1 / "A123-1.png").write_bytes(b"fake")
+                (sub2 / "A123-1.png").write_bytes(b"fake")
+                (Path(tmp) / "A123-2.png").write_bytes(b"fake")
+
+                app.order_var.set("A123")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            rows = [
+                (app.results_tree.set(item, "name"), app.results_tree.item(item, "tags"))
+                for item in app.results_tree.get_children()
+            ]
+            duplicate_rows = [name for name, tags in rows if "duplicate" in tags]
+            self.assertEqual(duplicate_rows, ["A123-1.png", "A123-1.png"])
+            unique_tags = next(tags for name, tags in rows if name == "A123-2.png")
+            self.assertNotIn("duplicate", unique_tags)
+        finally:
+            root.destroy()
+
+    @unittest.skipIf(Image is None, "Pillow is not installed")
+    def test_preview_shows_image_and_file_info_for_selected_row(self):
+        root, app = self._build_app()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bitmap = Path(tmp) / "A123_front.png"
+                Image.new("RGB", (20, 20), "red").save(bitmap)
+
+                app.order_var.set("A123")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+                first = app.results_tree.get_children()[0]
+                app.results_tree.selection_set(first)
+                app._update_preview()
+
+                self.assertIsNotNone(app._preview_photo)
+                info = app.preview_info_label.cget("text")
+                self.assertIn("A123_front.png", info)
+                self.assertIn("大小", info)
+                self.assertIn("修改", info)
         finally:
             root.destroy()
 

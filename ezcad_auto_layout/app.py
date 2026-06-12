@@ -1,19 +1,30 @@
 from __future__ import annotations
 
+import datetime
+from collections import Counter
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+try:
+    from PIL import Image, ImageTk
+except ImportError:  # Preview degrades to text-only when Pillow is missing.
+    Image = None
+    ImageTk = None
+
 from .config import DEFAULT_CONFIG_PATH, Settings, load_settings, save_settings
 from .ezcad_automation import EzcadAutomation, build_import_actions
-from .models import LayoutMatch, LayoutRule
+from .models import FileType, LayoutMatch, LayoutRule, MaterialFile
 from .rules import apply_layout_rules, has_blocked_matches
 from .search import find_materials
 
 
 _STALE_RESULTS_TITLE = "\u641c\u7d22\u7ed3\u679c\u5df2\u8fc7\u671f"
 _STALE_RESULTS_MESSAGE = "\u8bf7\u91cd\u65b0\u641c\u7d22\u7d20\u6750"
-_CONTROL_KEY_MASK = 0x0004
+_CHECKED = "\u2611"
+_UNCHECKED = "\u2610"
+_PREVIEW_MAX_SIZE = (280, 280)
+_PREVIEW_SIBLING_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp")
 RuleSignature = tuple[tuple[str, float, float, float, float, float, str], ...]
 
 
@@ -23,11 +34,12 @@ class AutoLayoutApp:
         self.root.title("EZCAD Auto Layout")
         self.settings = load_settings(DEFAULT_CONFIG_PATH)
         self.matches: list[LayoutMatch] = []
+        self.materials: list[MaterialFile] = []
+        self.checked_items: set[str] = set()
         self.last_search_order = ""
         self.last_material_root = ""
         self.last_rule_signature: RuleSignature = ()
-        self.result_drag_start_item = ""
-        self.result_drag_base_selection: tuple[str, ...] = ()
+        self._preview_photo = None
 
         self.order_var = tk.StringVar(master=root)
         self.material_root_var = tk.StringVar(master=root, value=self.settings.material_root)
@@ -55,6 +67,8 @@ class AutoLayoutApp:
         self.order_entry.bind("<Return>", self._search_from_order_entry)
         self.order_entry.bind("<KP_Enter>", self._search_from_order_entry)
         self.order_entry.focus_set()
+        self.search_button = ttk.Button(form, text="搜索", command=self.search_materials)
+        self.search_button.grid(row=0, column=2, sticky="ew", padx=(6, 0), pady=2)
 
         ttk.Label(form, text="素材目录").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=2)
         ttk.Entry(form, textvariable=self.material_root_var).grid(row=1, column=1, sticky="ew", pady=2)
@@ -78,44 +92,64 @@ class AutoLayoutApp:
 
         actions = ttk.Frame(container)
         actions.grid(row=1, column=0, sticky="ew", pady=(8, 8))
-        ttk.Button(actions, text="搜索素材", command=self.search_materials).pack(side="left")
-        ttk.Button(actions, text="保存规则", command=self.save_rules).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="保存规则", command=self.save_rules).pack(side="left")
         ttk.Button(actions, text="确认导入", command=self.confirm_and_import).pack(side="left", padx=(6, 0))
 
         panes = ttk.PanedWindow(container, orient=tk.VERTICAL)
         panes.grid(row=2, column=0, sticky="nsew")
 
-        results_frame = ttk.Frame(panes)
+        self.results_split = ttk.PanedWindow(panes, orient=tk.HORIZONTAL)
+        results_split = self.results_split
+        self._preview_sash_placed = False
+        results_split.bind("<Map>", self._place_preview_sash, add="+")
+
+        results_frame = ttk.Frame(results_split)
         results_frame.columnconfigure(0, weight=1)
         results_frame.rowconfigure(0, weight=1)
         self.results_tree = ttk.Treeview(
             results_frame,
-            columns=("type", "rule", "x", "y", "width", "height", "rotation", "status", "path"),
+            columns=("import", "type", "rule", "x", "y", "width", "height", "rotation", "status", "name", "folder"),
             show="headings",
-            selectmode="extended",
+            selectmode="browse",
             height=12,
         )
         self._configure_tree(
             self.results_tree,
             {
-                "type": ("类型", 80),
-                "rule": ("规则", 110),
-                "x": ("X", 70),
-                "y": ("Y", 70),
-                "width": ("宽", 70),
-                "height": ("高", 70),
-                "rotation": ("旋转", 70),
-                "status": ("状态", 100),
-                "path": ("路径", 420),
+                "import": ("导入", 50),
+                "type": ("类型", 70),
+                "rule": ("规则", 90),
+                "x": ("X", 60),
+                "y": ("Y", 60),
+                "width": ("宽", 60),
+                "height": ("高", 60),
+                "rotation": ("旋转", 60),
+                "status": ("状态", 90),
+                "name": ("文件名", 180),
+                "folder": ("目录", 240),
             },
         )
+        self.results_tree.column("import", anchor="center", stretch=False)
+        self.results_tree.tag_configure("duplicate", background="#fff0b3")
         self.results_tree.grid(row=0, column=0, sticky="nsew")
-        self.results_tree.bind("<ButtonPress-1>", self._start_results_drag_selection)
-        self.results_tree.bind("<B1-Motion>", self._extend_results_drag_selection)
+        self.results_tree.bind("<Button-1>", self._on_results_click)
+        self.results_tree.bind("<<TreeviewSelect>>", self._update_preview)
         results_scroll = ttk.Scrollbar(results_frame, orient=tk.VERTICAL, command=self.results_tree.yview)
         results_scroll.grid(row=0, column=1, sticky="ns")
         self.results_tree.configure(yscrollcommand=results_scroll.set)
-        panes.add(results_frame, weight=2)
+        results_split.add(results_frame, weight=3)
+
+        preview_frame = ttk.Frame(results_split, padding=(8, 0, 0, 0), width=320)
+        preview_frame.columnconfigure(0, weight=1)
+        preview_frame.rowconfigure(1, weight=1)
+        ttk.Label(preview_frame, text="预览").grid(row=0, column=0, sticky="w")
+        self.preview_image_label = ttk.Label(preview_frame, anchor="center", text="点击文件查看预览")
+        self.preview_image_label.grid(row=1, column=0, sticky="nsew", pady=(4, 4))
+        self.preview_info_label = ttk.Label(preview_frame, justify="left", wraplength=300)
+        self.preview_info_label.grid(row=2, column=0, sticky="ew")
+        results_split.add(preview_frame, weight=1)
+
+        panes.add(results_split, weight=2)
 
         rules_panel = ttk.Frame(panes)
         rules_panel.columnconfigure(0, weight=1)
@@ -139,6 +173,7 @@ class AutoLayoutApp:
             },
         )
         self.rules_tree.grid(row=0, column=0, sticky="nsew")
+        self.rules_tree.bind("<Double-1>", self._on_rule_double_click)
         rules_scroll = ttk.Scrollbar(rules_panel, orient=tk.VERTICAL, command=self.rules_tree.yview)
         rules_scroll.grid(row=0, column=1, sticky="ns")
         self.rules_tree.configure(yscrollcommand=rules_scroll.set)
@@ -146,14 +181,27 @@ class AutoLayoutApp:
         rule_actions = ttk.Frame(rules_panel)
         rule_actions.grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Button(rule_actions, text="新增规则", command=self.add_rule_dialog).pack(side="left")
+        ttk.Button(rule_actions, text="编辑规则", command=self.edit_selected_rule).pack(side="left", padx=(6, 0))
         ttk.Button(rule_actions, text="删除规则", command=self.delete_selected_rule).pack(side="left", padx=(6, 0))
         panes.add(rules_panel, weight=1)
+
+    def _place_preview_sash(self, _event: tk.Event | None = None) -> None:
+        # Give the preview pane a usable initial width; afterwards the user
+        # can drag the sash freely.
+        if self._preview_sash_placed:
+            return
+        self.results_split.update_idletasks()
+        total = self.results_split.winfo_width()
+        if total <= 480:
+            return
+        self._preview_sash_placed = True
+        self.results_split.sashpos(0, total - 340)
 
     @staticmethod
     def _configure_tree(tree: ttk.Treeview, columns: dict[str, tuple[str, int]]) -> None:
         for column, (heading, width) in columns.items():
             tree.heading(column, text=heading)
-            tree.column(column, width=width, minwidth=50, stretch=column in {"path", "note"})
+            tree.column(column, width=width, minwidth=50, stretch=column in {"folder", "note"})
 
     def _search_from_order_entry(self, _event: tk.Event | None) -> str:
         self.search_materials()
@@ -215,6 +263,7 @@ class AutoLayoutApp:
 
         material_root = self.material_root_var.get().strip()
         materials = find_materials(material_root, order_number)
+        self.materials = materials
         self.matches = apply_layout_rules(materials, rules)
         self.last_search_order = order_number
         self.last_material_root = material_root
@@ -222,13 +271,26 @@ class AutoLayoutApp:
         self._refresh_results()
         if not self.matches:
             messagebox.showinfo("未找到素材", "没有找到匹配素材")
+        # Select the leftover order number so the next scan overwrites it.
+        self.order_entry.select_range(0, tk.END)
+        self.order_entry.icursor(tk.END)
+        self.order_entry.focus_set()
 
     def _refresh_results(self) -> None:
         for item in self.results_tree.get_children():
             self.results_tree.delete(item)
+        self.checked_items = set()
+        name_counts = Counter(Path(match.material.path).name.lower() for match in self.matches)
         for index, match in enumerate(self.matches):
             rule = match.rule
+            path = Path(match.material.path)
+            item_id = f"match-{index}"
+            checked = match.status == "ready"
+            if checked:
+                self.checked_items.add(item_id)
+            tags = ("duplicate",) if name_counts[path.name.lower()] > 1 else ()
             values = (
+                _CHECKED if checked else _UNCHECKED,
                 match.material.file_type.value,
                 rule.keyword if rule else "",
                 self._format_number(rule.x) if rule else "",
@@ -237,53 +299,137 @@ class AutoLayoutApp:
                 self._format_number(rule.height) if rule else "",
                 self._format_number(rule.rotation) if rule else "",
                 match.status,
-                match.material.path,
+                path.name,
+                str(path.parent),
             )
-            self.results_tree.insert("", tk.END, iid=f"match-{index}", values=values)
+            self.results_tree.insert("", tk.END, iid=item_id, values=values, tags=tags)
+        self._update_preview()
 
-    def _start_results_drag_selection(self, event: tk.Event) -> None:
+    def _on_results_click(self, event: tk.Event) -> str | None:
+        if self.results_tree.identify_region(event.x, event.y) != "cell":
+            return None
+        if self.results_tree.identify_column(event.x) != "#1":
+            return None
         item = self.results_tree.identify_row(event.y)
-        self.result_drag_start_item = item
-        self.result_drag_base_selection = tuple(self.results_tree.selection())
-
-    def _extend_results_drag_selection(self, event: tk.Event) -> str | None:
-        if not self.result_drag_start_item:
+        if not item:
             return None
-        current_item = self.results_tree.identify_row(event.y)
-        if not current_item:
-            return None
-
-        children = list(self.results_tree.get_children())
-        try:
-            start_index = children.index(self.result_drag_start_item)
-            current_index = children.index(current_item)
-        except ValueError:
-            return None
-
-        lower, upper = sorted((start_index, current_index))
-        dragged_items = tuple(children[lower : upper + 1])
-        if int(getattr(event, "state", 0)) & _CONTROL_KEY_MASK:
-            selection = tuple(dict.fromkeys((*self.result_drag_base_selection, *dragged_items)))
-        else:
-            selection = dragged_items
-        self.results_tree.selection_set(selection)
+        self._toggle_import_check(item)
         return "break"
 
+    def _toggle_import_check(self, item: str) -> None:
+        if item in self.checked_items:
+            self.checked_items.discard(item)
+            self.results_tree.set(item, "import", _UNCHECKED)
+        else:
+            self.checked_items.add(item)
+            self.results_tree.set(item, "import", _CHECKED)
+
+    def _update_preview(self, _event: tk.Event | None = None) -> None:
+        match = self._selected_preview_match()
+        if match is None:
+            self._preview_photo = None
+            self.preview_image_label.configure(image="", text="点击文件查看预览")
+            self.preview_info_label.configure(text="")
+            return
+        path = Path(match.material.path)
+        self.preview_info_label.configure(text=self._preview_info_text(path))
+        source = self._resolve_preview_source(path, match.material.file_type)
+        if source is None:
+            self._set_preview_image(None, "无预览")
+            return
+        if Image is None or ImageTk is None:
+            self._set_preview_image(None, "未安装 Pillow，无法显示图片")
+            return
+        try:
+            with Image.open(source) as image:
+                image.thumbnail(_PREVIEW_MAX_SIZE)
+                photo = ImageTk.PhotoImage(image)
+        except Exception as exc:
+            self._set_preview_image(None, f"预览失败: {exc}")
+            return
+        caption = "" if source == path else f"预览来源: {source.name}"
+        self._set_preview_image(photo, caption)
+
+    def _selected_preview_match(self) -> LayoutMatch | None:
+        selection = self.results_tree.selection()
+        if not selection:
+            return None
+        try:
+            match_index = int(str(selection[0]).removeprefix("match-"))
+        except ValueError:
+            return None
+        if not 0 <= match_index < len(self.matches):
+            return None
+        return self.matches[match_index]
+
+    def _set_preview_image(self, photo: object, caption: str) -> None:
+        self._preview_photo = photo
+        if photo is None:
+            self.preview_image_label.configure(image="", text=caption)
+        else:
+            self.preview_image_label.configure(image=photo, text=caption, compound="top")
+
+    @staticmethod
+    def _resolve_preview_source(path: Path, file_type: FileType) -> Path | None:
+        if file_type is FileType.BITMAP:
+            return path if path.exists() else None
+        if file_type is FileType.VECTOR:
+            for extension in _PREVIEW_SIBLING_EXTENSIONS:
+                candidate = path.with_suffix(extension)
+                if candidate.exists():
+                    return candidate
+        return None
+
+    @staticmethod
+    def _preview_info_text(path: Path) -> str:
+        lines = [f"文件: {path.name}", f"目录: {path.parent}"]
+        try:
+            stat = path.stat()
+        except OSError:
+            lines.append("文件不存在")
+            return "\n".join(lines)
+        if stat.st_size < 1024:
+            size_text = f"{stat.st_size} B"
+        else:
+            size_text = f"{stat.st_size / 1024:.1f} KB"
+        modified = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        lines.append(f"大小: {size_text}")
+        lines.append(f"修改: {modified}")
+        return "\n".join(lines)
+
     def add_rule_dialog(self) -> None:
+        self._open_rule_dialog("新增规则", None)
+
+    def edit_selected_rule(self) -> None:
+        selected = self.rules_tree.selection()
+        if not selected:
+            messagebox.showwarning("未选择规则", "请选择要编辑的规则")
+            return
+        self._open_rule_dialog("编辑规则", selected[0])
+
+    def _on_rule_double_click(self, event: tk.Event) -> None:
+        item = self.rules_tree.identify_row(event.y)
+        if item:
+            self._open_rule_dialog("编辑规则", item)
+
+    def _open_rule_dialog(self, title: str, item: str | None) -> None:
         dialog = tk.Toplevel(self.root)
-        dialog.title("新增规则")
+        dialog.title(title)
         dialog.transient(self.root)
         dialog.grab_set()
         dialog.columnconfigure(1, weight=1)
 
+        defaults = ("", "0", "0", "10", "10", "0", "")
+        if item is not None:
+            defaults = self.rules_tree.item(item, "values")
         fields = {
-            "keyword": ("关键字", ""),
-            "x": ("X", "0"),
-            "y": ("Y", "0"),
-            "width": ("宽", "10"),
-            "height": ("高", "10"),
-            "rotation": ("旋转", "0"),
-            "note": ("备注", ""),
+            "keyword": ("关键字", str(defaults[0])),
+            "x": ("X (mm)", str(defaults[1])),
+            "y": ("Y (mm)", str(defaults[2])),
+            "width": ("宽 (mm)", str(defaults[3])),
+            "height": ("高 (mm)", str(defaults[4])),
+            "rotation": ("旋转 (度)", str(defaults[5])),
+            "note": ("备注", str(defaults[6])),
         }
         variables: dict[str, tk.StringVar] = {}
         for row, (key, (label, default)) in enumerate(fields.items()):
@@ -295,7 +441,7 @@ class AutoLayoutApp:
         buttons = ttk.Frame(dialog)
         buttons.grid(row=len(fields), column=0, columnspan=2, sticky="e", padx=8, pady=(8, 8))
 
-        def add_rule() -> None:
+        def submit() -> None:
             try:
                 rule = self._rule_from_values(
                     variables["keyword"].get(),
@@ -309,22 +455,23 @@ class AutoLayoutApp:
             except ValueError as exc:
                 messagebox.showwarning("规则无效", str(exc), parent=dialog)
                 return
-            self.rules_tree.insert(
-                "",
-                tk.END,
-                values=(
-                    rule.keyword,
-                    self._format_number(rule.x),
-                    self._format_number(rule.y),
-                    self._format_number(rule.width),
-                    self._format_number(rule.height),
-                    self._format_number(rule.rotation),
-                    rule.note,
-                ),
+            values = (
+                rule.keyword,
+                self._format_number(rule.x),
+                self._format_number(rule.y),
+                self._format_number(rule.width),
+                self._format_number(rule.height),
+                self._format_number(rule.rotation),
+                rule.note,
             )
+            if item is None:
+                self.rules_tree.insert("", tk.END, values=values)
+            else:
+                self.rules_tree.item(item, values=values)
             dialog.destroy()
+            self._on_rules_changed()
 
-        ttk.Button(buttons, text="确定", command=add_rule).pack(side="left")
+        ttk.Button(buttons, text="确定", command=submit).pack(side="left")
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="left", padx=(6, 0))
 
     def delete_selected_rule(self) -> None:
@@ -334,6 +481,21 @@ class AutoLayoutApp:
             return
         for item in selected:
             self.rules_tree.delete(item)
+        self._on_rules_changed()
+
+    def _on_rules_changed(self) -> None:
+        # Re-apply rules to the in-memory materials so edits take effect
+        # without re-scanning the disk, and keep the stale-check signature
+        # in sync so imports are not blocked afterwards.
+        try:
+            rules = self._rules_from_table()
+        except ValueError:
+            return
+        self.last_rule_signature = self._rule_signature(rules)
+        if not self.materials:
+            return
+        self.matches = apply_layout_rules(self.materials, rules)
+        self._refresh_results()
 
     def save_rules(self) -> None:
         try:
@@ -365,9 +527,9 @@ class AutoLayoutApp:
             messagebox.showwarning(_STALE_RESULTS_TITLE, _STALE_RESULTS_MESSAGE)
             return
 
-        selected_matches = self._selected_result_matches()
+        selected_matches = self._checked_result_matches()
         if not selected_matches:
-            messagebox.showwarning("未选择素材", "请选择要导入的素材")
+            messagebox.showwarning("未选择素材", "请勾选要导入的素材")
             return
 
         if has_blocked_matches(selected_matches):
@@ -414,17 +576,18 @@ class AutoLayoutApp:
             rules=self._rules_from_table(),
         )
 
-    def _selected_result_matches(self) -> list[LayoutMatch]:
-        selected_items = sorted(self.results_tree.selection(), key=self.results_tree.index)
-        selected_matches: list[LayoutMatch] = []
-        for item in selected_items:
+    def _checked_result_matches(self) -> list[LayoutMatch]:
+        checked_matches: list[LayoutMatch] = []
+        for item in self.results_tree.get_children():
+            if item not in self.checked_items:
+                continue
             try:
                 match_index = int(str(item).removeprefix("match-"))
             except ValueError:
                 continue
             if 0 <= match_index < len(self.matches):
-                selected_matches.append(self.matches[match_index])
-        return selected_matches
+                checked_matches.append(self.matches[match_index])
+        return checked_matches
 
     @staticmethod
     def _format_number(value: float) -> str:
