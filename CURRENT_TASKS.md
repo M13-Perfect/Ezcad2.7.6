@@ -9,7 +9,8 @@ Python 3 + Tkinter 桌面程序。入口 `main.py`,核心在 `ezcad_auto_layout/
 
 ## 当前状态
 
-- **活跃分支:`claude/p0-p1`**(主目录已检出)。`master` 是旧的,别用。
+- **活跃分支:`claude/p0-p1`**(主目录已检出),跟踪 `origin/main`。`master` 是旧的,别用。
+- **远程仓库:https://github.com/M13-Perfect/Ezcad2.7.6**(`origin`)。代码在 `main` 分支(= 本地 claude/p0-p1)。推送:`git push origin claude/p0-p1:main`。凭据走 GitHub Desktop 缓存(`gh` 未登录)。
 - 全部历史在 `git log --oneline`。截至 2026-06-13,**87 个测试全绿**。
 
 ## 两个 Python(关键,别混)
