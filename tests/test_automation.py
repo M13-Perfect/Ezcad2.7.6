@@ -8,23 +8,33 @@ from ezcad_auto_layout.ezcad_automation import (
     ImportAction,
     build_import_actions,
     hotkey_for_file_type,
+    parse_hotkey,
 )
 from ezcad_auto_layout.models import FileType, LayoutRule, MaterialFile
 from ezcad_auto_layout.rules import apply_layout_rules
 
 
 class AutomationTests(unittest.TestCase):
-    def test_hotkey_for_bitmap_file_type_uses_bitmap_import_shortcut(self):
-        self.assertEqual(hotkey_for_file_type(FileType.BITMAP), ("ctrl", "w"))
+    def test_hotkey_for_bitmap_uses_configured_bitmap_shortcut(self):
+        self.assertEqual(hotkey_for_file_type(FileType.BITMAP, "ctrl+b", "ctrl+w"), "ctrl+w")
 
-    def test_hotkey_for_vector_file_type_uses_vector_import_shortcut(self):
-        self.assertEqual(hotkey_for_file_type(FileType.VECTOR), ("ctrl", "b"))
+    def test_hotkey_for_vector_uses_configured_vector_shortcut(self):
+        self.assertEqual(hotkey_for_file_type(FileType.VECTOR, "ctrl+b", "ctrl+w"), "ctrl+b")
 
     def test_hotkey_for_unsupported_file_type_raises_value_error(self):
         with self.assertRaisesRegex(ValueError, "unsupported file type"):
-            hotkey_for_file_type(FileType.UNSUPPORTED)
+            hotkey_for_file_type(FileType.UNSUPPORTED, "ctrl+b", "ctrl+w")
 
-    def test_build_import_actions_skips_blocked_matches(self):
+    def test_parse_hotkey_maps_chord_to_virtual_keys(self):
+        # ctrl=0x11, b=ord('B')=0x42
+        self.assertEqual(parse_hotkey("ctrl+b"), [0x11, 0x42])
+        self.assertEqual(parse_hotkey("f3"), [0x72])
+
+    def test_parse_hotkey_rejects_unknown_key(self):
+        with self.assertRaisesRegex(ValueError, "unsupported key"):
+            parse_hotkey("ctrl+nope")
+
+    def test_build_import_actions_skips_blocked_and_uses_configured_hotkeys(self):
         bitmap = MaterialFile(path="C:/materials/order_front.png", file_type=FileType.BITMAP)
         vector = MaterialFile(path="C:/materials/order_back.dxf", file_type=FileType.VECTOR)
         missing_rule = MaterialFile(path="C:/materials/order_side.png", file_type=FileType.BITMAP)
@@ -36,21 +46,13 @@ class AutomationTests(unittest.TestCase):
             [front_rule, back_rule],
         )
 
-        actions = build_import_actions(matches)
+        actions = build_import_actions(matches, "ctrl+shift+i", "ctrl+u")
 
         self.assertEqual(
             actions,
             [
-                ImportAction(
-                    file_path=bitmap.path,
-                    file_type=FileType.BITMAP,
-                    hotkey=("ctrl", "w"),
-                ),
-                ImportAction(
-                    file_path=vector.path,
-                    file_type=FileType.VECTOR,
-                    hotkey=("ctrl", "b"),
-                ),
+                ImportAction(file_path=bitmap.path, file_type=FileType.BITMAP, hotkey="ctrl+u"),
+                ImportAction(file_path=vector.path, file_type=FileType.VECTOR, hotkey="ctrl+shift+i"),
             ],
         )
 
@@ -58,12 +60,12 @@ class AutomationTests(unittest.TestCase):
         first = ImportAction(
             file_path="C:/materials/order_front.png",
             file_type=FileType.BITMAP,
-            hotkey=("ctrl", "w"),
+            hotkey="ctrl+w",
         )
         second = ImportAction(
             file_path="C:/materials/order_front.png",
             file_type=FileType.BITMAP,
-            hotkey=("ctrl", "w"),
+            hotkey="ctrl+w",
         )
 
         self.assertEqual(first, second)
@@ -252,12 +254,12 @@ class AutomationTests(unittest.TestCase):
             ImportAction(
                 file_path="C:/materials/order_front.png",
                 file_type=FileType.BITMAP,
-                hotkey=("ctrl", "w"),
+                hotkey="ctrl+w",
             ),
             ImportAction(
                 file_path="C:/materials/order_back.dxf",
                 file_type=FileType.VECTOR,
-                hotkey=("ctrl", "b"),
+                hotkey="ctrl+b",
             ),
         ]
         automation = RecordingAutomation()
@@ -269,10 +271,10 @@ class AutomationTests(unittest.TestCase):
             automation.calls,
             [
                 ("focus",),
-                ("hotkey", ("ctrl", "w")),
+                ("hotkey", "ctrl+w"),
                 ("paste", "C:/materials/order_front.png"),
                 ("focus",),
-                ("hotkey", ("ctrl", "b")),
+                ("hotkey", "ctrl+b"),
                 ("paste", "C:/materials/order_back.dxf"),
             ],
         )

@@ -12,8 +12,13 @@ except ImportError:  # Preview degrades to text-only when Pillow is missing.
     Image = None
     ImageTk = None
 
-from .config import DEFAULT_CONFIG_PATH, Settings, load_settings, save_settings
-from .ezcad_automation import EngravingWindowNotFound, EzcadAutomation, build_import_actions
+from .config import DEFAULT_CONFIG_PATH, EngravingProfile, Settings, load_settings, save_settings
+from .ezcad_automation import (
+    EngravingWindowNotFound,
+    EzcadAutomation,
+    build_import_actions,
+    parse_hotkey,
+)
 from .models import FileType, LayoutMatch, LayoutRule, MaterialFile
 from .rules import apply_layout_rules, has_blocked_matches
 from .search import find_materials
@@ -41,12 +46,16 @@ class AutoLayoutApp:
         self.last_rule_signature: RuleSignature = ()
         self._preview_photo = None
 
+        self.profiles: list[EngravingProfile] = list(self.settings.profiles)
+        active = self.settings.active
         self.order_var = tk.StringVar(master=root)
         self.material_root_var = tk.StringVar(master=root, value=self.settings.material_root)
-        self.ezcad_exe_var = tk.StringVar(master=root, value=self.settings.ezcad_exe)
+        self.active_profile_var = tk.StringVar(master=root, value=active.name if active else "")
+        self.profile_path_var = tk.StringVar(master=root, value=active.exe_path if active else "")
 
         self._build_ui()
         self._load_rules_to_table()
+        self._refresh_profile_combo()
 
     def _build_ui(self) -> None:
         self.root.columnconfigure(0, weight=1)
@@ -80,14 +89,23 @@ class AutoLayoutApp:
             pady=2,
         )
 
-        ttk.Label(form, text="EZCAD").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=2)
-        ttk.Entry(form, textvariable=self.ezcad_exe_var).grid(row=2, column=1, sticky="ew", pady=2)
-        ttk.Button(form, text="选择", command=self.choose_ezcad_exe).grid(
+        ttk.Label(form, text="雕刻程序").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=2)
+        self.profile_combo = ttk.Combobox(
+            form,
+            textvariable=self.active_profile_var,
+            state="readonly",
+        )
+        self.profile_combo.grid(row=2, column=1, sticky="ew", pady=2)
+        self.profile_combo.bind("<<ComboboxSelected>>", self._on_profile_selected)
+        ttk.Button(form, text="设置", command=self.open_software_settings).grid(
             row=2,
             column=2,
             sticky="ew",
             padx=(6, 0),
             pady=2,
+        )
+        ttk.Label(form, textvariable=self.profile_path_var, foreground="#666666").grid(
+            row=3, column=1, columnspan=2, sticky="w"
         )
 
         actions = ttk.Frame(container)
@@ -216,15 +234,220 @@ class AutoLayoutApp:
         if selected:
             self.material_root_var.set(selected)
 
-    def choose_ezcad_exe(self) -> None:
-        current = self.ezcad_exe_var.get().strip()
-        initial_dir = str(Path(current).parent) if current else str(Path.home())
-        selected = filedialog.askopenfilename(
-            initialdir=initial_dir,
-            filetypes=(("EZCAD executable", "EzCad2.exe"), ("Executable", "*.exe"), ("All files", "*.*")),
+    def _active_profile(self) -> EngravingProfile | None:
+        name = self.active_profile_var.get()
+        for profile in self.profiles:
+            if profile.name == name:
+                return profile
+        return self.profiles[0] if self.profiles else None
+
+    def _refresh_profile_combo(self) -> None:
+        names = [profile.name for profile in self.profiles]
+        self.profile_combo.configure(values=names)
+        active = self._active_profile()
+        if active is None:
+            self.active_profile_var.set("")
+            self.profile_path_var.set("")
+            return
+        self.active_profile_var.set(active.name)
+        self.profile_path_var.set(active.exe_path)
+
+    def _on_profile_selected(self, _event: tk.Event | None = None) -> None:
+        active = self._active_profile()
+        self.profile_path_var.set(active.exe_path if active else "")
+        self._persist_software_settings()
+
+    def _persist_software_settings(self) -> None:
+        # Persist program/material config without touching the rule table, so a
+        # half-edited rule never blocks saving the chosen engraving software.
+        try:
+            current_rules = self._rules_from_table()
+        except ValueError:
+            current_rules = list(self.settings.rules)
+        settings = Settings(
+            material_root=self.material_root_var.get().strip(),
+            rules=current_rules,
+            profiles=list(self.profiles),
+            active_profile=self.active_profile_var.get(),
         )
-        if selected:
-            self.ezcad_exe_var.set(selected)
+        save_settings(DEFAULT_CONFIG_PATH, settings)
+        self.settings = settings
+
+    def open_software_settings(self) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("雕刻软件设置")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.columnconfigure(0, weight=1)
+        dialog.rowconfigure(0, weight=1)
+
+        tree = ttk.Treeview(
+            dialog,
+            columns=("name", "path", "vector", "bitmap"),
+            show="headings",
+            height=8,
+        )
+        for column, (heading, width) in {
+            "name": ("名称", 120),
+            "path": ("程序路径", 320),
+            "vector": ("矢量快捷键", 100),
+            "bitmap": ("位图快捷键", 100),
+        }.items():
+            tree.heading(column, text=heading)
+            tree.column(column, width=width, stretch=column == "path")
+        tree.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+
+        def reload_tree() -> None:
+            for item in tree.get_children():
+                tree.delete(item)
+            for index, profile in enumerate(self.profiles):
+                tree.insert(
+                    "",
+                    tk.END,
+                    iid=str(index),
+                    values=(profile.name, profile.exe_path, profile.vector_hotkey, profile.bitmap_hotkey),
+                )
+
+        def selected_index() -> int | None:
+            selection = tree.selection()
+            return int(selection[0]) if selection else None
+
+        def add_profile() -> None:
+            profile = self._profile_form_dialog(dialog, None)
+            if profile is None:
+                return
+            self.profiles.append(profile)
+            self.active_profile_var.set(profile.name)
+            self._commit_software_change(reload_tree)
+
+        def edit_profile() -> None:
+            index = selected_index()
+            if index is None:
+                messagebox.showwarning("未选择软件", "请选择要编辑的软件", parent=dialog)
+                return
+            profile = self._profile_form_dialog(dialog, self.profiles[index])
+            if profile is None:
+                return
+            was_active = self.profiles[index].name == self.active_profile_var.get()
+            self.profiles[index] = profile
+            if was_active:
+                self.active_profile_var.set(profile.name)
+            self._commit_software_change(reload_tree)
+
+        def delete_profile() -> None:
+            index = selected_index()
+            if index is None:
+                messagebox.showwarning("未选择软件", "请选择要删除的软件", parent=dialog)
+                return
+            removed = self.profiles.pop(index)
+            if removed.name == self.active_profile_var.get():
+                self.active_profile_var.set(self.profiles[0].name if self.profiles else "")
+            self._commit_software_change(reload_tree)
+
+        buttons = ttk.Frame(dialog)
+        buttons.grid(row=1, column=0, sticky="w", padx=8, pady=(0, 8))
+        ttk.Button(buttons, text="新增", command=add_profile).pack(side="left")
+        ttk.Button(buttons, text="编辑", command=edit_profile).pack(side="left", padx=(6, 0))
+        ttk.Button(buttons, text="删除", command=delete_profile).pack(side="left", padx=(6, 0))
+        ttk.Button(buttons, text="关闭", command=dialog.destroy).pack(side="left", padx=(6, 0))
+
+        reload_tree()
+
+    def _commit_software_change(self, reload_tree) -> None:
+        self._refresh_profile_combo()
+        self._persist_software_settings()
+        reload_tree()
+
+    def _profile_form_dialog(
+        self, parent: tk.Misc, existing: EngravingProfile | None
+    ) -> EngravingProfile | None:
+        dialog = tk.Toplevel(parent)
+        dialog.title("编辑雕刻软件" if existing else "新增雕刻软件")
+        dialog.transient(parent)
+        dialog.grab_set()
+        dialog.columnconfigure(1, weight=1)
+
+        name_var = tk.StringVar(master=dialog, value=existing.name if existing else "")
+        path_var = tk.StringVar(master=dialog, value=existing.exe_path if existing else "")
+        vector_var = tk.StringVar(master=dialog, value=existing.vector_hotkey if existing else "ctrl+b")
+        bitmap_var = tk.StringVar(master=dialog, value=existing.bitmap_hotkey if existing else "ctrl+w")
+
+        ttk.Label(dialog, text="名称").grid(row=0, column=0, sticky="w", padx=8, pady=3)
+        ttk.Entry(dialog, textvariable=name_var).grid(row=0, column=1, columnspan=2, sticky="ew", padx=8, pady=3)
+        ttk.Label(dialog, text="程序路径").grid(row=1, column=0, sticky="w", padx=8, pady=3)
+        ttk.Entry(dialog, textvariable=path_var).grid(row=1, column=1, sticky="ew", padx=8, pady=3)
+
+        def browse() -> None:
+            current = path_var.get().strip()
+            initial_dir = str(Path(current).parent) if current else str(Path.home())
+            selected = filedialog.askopenfilename(
+                parent=dialog,
+                initialdir=initial_dir,
+                filetypes=(("可执行程序", "*.exe"), ("所有文件", "*.*")),
+            )
+            if selected:
+                path_var.set(selected)
+
+        ttk.Button(dialog, text="浏览", command=browse).grid(row=1, column=2, sticky="ew", padx=8, pady=3)
+        ttk.Label(dialog, text="矢量导入快捷键").grid(row=2, column=0, sticky="w", padx=8, pady=3)
+        ttk.Entry(dialog, textvariable=vector_var).grid(row=2, column=1, columnspan=2, sticky="ew", padx=8, pady=3)
+        ttk.Label(dialog, text="位图导入快捷键").grid(row=3, column=0, sticky="w", padx=8, pady=3)
+        ttk.Entry(dialog, textvariable=bitmap_var).grid(row=3, column=1, columnspan=2, sticky="ew", padx=8, pady=3)
+        ttk.Label(dialog, text="快捷键格式如 ctrl+b、ctrl+shift+i、f3", foreground="#666666").grid(
+            row=4, column=0, columnspan=3, sticky="w", padx=8
+        )
+
+        result: dict[str, EngravingProfile] = {}
+
+        def submit() -> None:
+            try:
+                profile = self._profile_from_form(
+                    name_var.get(), path_var.get(), vector_var.get(), bitmap_var.get(), existing
+                )
+            except ValueError as exc:
+                messagebox.showwarning("配置无效", str(exc), parent=dialog)
+                return
+            result["profile"] = profile
+            dialog.destroy()
+
+        actions = ttk.Frame(dialog)
+        actions.grid(row=5, column=0, columnspan=3, sticky="e", padx=8, pady=(8, 8))
+        ttk.Button(actions, text="确定", command=submit).pack(side="left")
+        ttk.Button(actions, text="取消", command=dialog.destroy).pack(side="left", padx=(6, 0))
+
+        dialog.wait_window()
+        return result.get("profile")
+
+    def _profile_from_form(
+        self,
+        name: str,
+        exe_path: str,
+        vector_hotkey: str,
+        bitmap_hotkey: str,
+        existing: EngravingProfile | None,
+    ) -> EngravingProfile:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("名称不能为空")
+        clean_path = exe_path.strip()
+        if not clean_path:
+            raise ValueError("程序路径不能为空")
+        for other in self.profiles:
+            if other is not existing and other.name == clean_name:
+                raise ValueError(f"已存在同名软件「{clean_name}」")
+        vector = vector_hotkey.strip()
+        bitmap = bitmap_hotkey.strip()
+        try:
+            parse_hotkey(vector)
+            parse_hotkey(bitmap)
+        except ValueError as exc:
+            raise ValueError(f"快捷键无效：{exc}") from exc
+        return EngravingProfile(
+            name=clean_name,
+            exe_path=clean_path,
+            vector_hotkey=vector,
+            bitmap_hotkey=bitmap,
+        )
 
     def _load_rules_to_table(self) -> None:
         for item in self.rules_tree.get_children():
@@ -570,6 +793,11 @@ class AutoLayoutApp:
             messagebox.showwarning("无法导入", "存在未匹配规则或不支持的素材")
             return
 
+        profile = self._active_profile()
+        if profile is None:
+            messagebox.showwarning("未配置雕刻软件", "请先点「设置」添加一个雕刻软件")
+            return
+
         lines = [f"订单号: {order_number}", ""]
         for match in selected_matches:
             if match.rule is None:
@@ -588,21 +816,23 @@ class AutoLayoutApp:
 
         try:
             settings = Settings(
-                ezcad_exe=self.ezcad_exe_var.get().strip(),
                 material_root=material_root,
                 rules=current_rules,
+                profiles=list(self.profiles),
+                active_profile=profile.name,
             )
             save_settings(DEFAULT_CONFIG_PATH, settings)
             self.settings = settings
-            actions = build_import_actions(selected_matches)
-            automation = EzcadAutomation(settings.ezcad_exe)
+            actions = build_import_actions(
+                selected_matches, profile.vector_hotkey, profile.bitmap_hotkey
+            )
+            automation = EzcadAutomation(profile.exe_path)
             automation.ensure_started()
             automation.import_files(actions)
         except EngravingWindowNotFound as exc:
-            program = Path(exc.exe_path).name or "雕刻软件"
             messagebox.showwarning(
                 "未检测到雕刻软件",
-                f"未检测到雕刻软件窗口，请先手动打开「{program}」后，再点「导入」。\n\n程序位置：{exc.exe_path}",
+                f"未检测到雕刻软件窗口，请先手动打开「{profile.name}」后，再点「导入」。\n\n程序位置：{exc.exe_path}",
             )
             return
         except Exception as exc:  # Keep operator-visible failures at the GUI boundary.
@@ -618,9 +848,10 @@ class AutoLayoutApp:
 
     def _current_settings(self) -> Settings:
         return Settings(
-            ezcad_exe=self.ezcad_exe_var.get().strip(),
             material_root=self.material_root_var.get().strip(),
             rules=self._rules_from_table(),
+            profiles=list(self.profiles),
+            active_profile=self.active_profile_var.get(),
         )
 
     def _checked_result_matches(self) -> list[LayoutMatch]:

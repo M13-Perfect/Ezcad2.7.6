@@ -10,9 +10,20 @@ except ImportError:
     Image = None
 
 from ezcad_auto_layout.app import AutoLayoutApp
-from ezcad_auto_layout.config import Settings
+from ezcad_auto_layout.config import EngravingProfile, Settings
 from ezcad_auto_layout.ezcad_automation import EngravingWindowNotFound, ImportAction
 from ezcad_auto_layout.models import FileType, LayoutMatch, LayoutRule, MaterialFile
+
+
+def _profiles():
+    return [
+        EngravingProfile(
+            name="EZCAD",
+            exe_path="C:/EZCAD/EzCad2.exe",
+            vector_hotkey="ctrl+b",
+            bitmap_hotkey="ctrl+w",
+        )
+    ]
 
 
 STALE_TITLE = "\u641c\u7d22\u7ed3\u679c\u5df2\u8fc7\u671f"
@@ -24,7 +35,6 @@ STATUS_COLUMN = 8
 class AutoLayoutAppSmokeTests(unittest.TestCase):
     def _settings(self) -> Settings:
         return Settings(
-            ezcad_exe="C:/EZCAD/EzCad2.exe",
             material_root="C:/materials",
             rules=[
                 LayoutRule(
@@ -37,6 +47,8 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                     note="test rule",
                 )
             ],
+            profiles=_profiles(),
+            active_profile="EZCAD",
         )
 
     def _build_app(self) -> tuple[tk.Tk, AutoLayoutApp]:
@@ -72,7 +84,8 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             self.assertTrue(hasattr(app, "results_tree"))
             self.assertTrue(hasattr(app, "rules_tree"))
             self.assertEqual(app.material_root_var.get(), "C:/materials")
-            self.assertEqual(app.ezcad_exe_var.get(), "C:/EZCAD/EzCad2.exe")
+            self.assertEqual(app.active_profile_var.get(), "EZCAD")
+            self.assertEqual(app.profile_path_var.get(), "C:/EZCAD/EzCad2.exe")
             self.assertEqual(len(app.rules_tree.get_children()), 1)
         finally:
             root.destroy()
@@ -332,7 +345,7 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 app.confirm_and_import()
 
             save_settings.assert_called_once()
-            build_import_actions.assert_called_once_with(app.matches)
+            build_import_actions.assert_called_once_with(app.matches, "ctrl+b", "ctrl+w")
             automation_class.assert_called_once_with("C:/EZCAD/EzCad2.exe")
             automation.ensure_started.assert_called_once()
             automation.import_files.assert_called_once_with([action])
@@ -340,6 +353,56 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             # quiet status note in this window.
             showinfo.assert_not_called()
             self.assertIn("已导入", app.status_label.cget("text"))
+        finally:
+            root.destroy()
+
+    def test_profile_form_validates_then_builds_profile(self):
+        root, app = self._build_app()
+        try:
+            profile = app._profile_from_form(
+                "LightBurn", "C:/lb/LightBurn.exe", "ctrl+i", "ctrl+shift+i", None
+            )
+            self.assertEqual(profile.name, "LightBurn")
+            self.assertEqual(profile.exe_path, "C:/lb/LightBurn.exe")
+            self.assertEqual(profile.vector_hotkey, "ctrl+i")
+            self.assertEqual(profile.bitmap_hotkey, "ctrl+shift+i")
+
+            with self.assertRaisesRegex(ValueError, "名称"):
+                app._profile_from_form("", "C:/x.exe", "ctrl+b", "ctrl+w", None)
+            with self.assertRaisesRegex(ValueError, "路径"):
+                app._profile_from_form("X", "  ", "ctrl+b", "ctrl+w", None)
+            with self.assertRaisesRegex(ValueError, "快捷键"):
+                app._profile_from_form("X", "C:/x.exe", "ctrl+nope", "ctrl+w", None)
+            with self.assertRaisesRegex(ValueError, "同名"):
+                app._profile_from_form("EZCAD", "C:/x.exe", "ctrl+b", "ctrl+w", None)
+        finally:
+            root.destroy()
+
+    def test_active_profile_drives_import_exe_and_hotkeys(self):
+        root, app = self._build_app()
+        try:
+            app.profiles.append(
+                EngravingProfile(
+                    name="LightBurn",
+                    exe_path="C:/lb/LightBurn.exe",
+                    vector_hotkey="ctrl+i",
+                    bitmap_hotkey="ctrl+u",
+                )
+            )
+            app.active_profile_var.set("LightBurn")
+            self._run_successful_search(app)
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                app.confirm_and_import()
+
+            build_import_actions.assert_called_once_with(app.matches, "ctrl+i", "ctrl+u")
+            automation_class.assert_called_once_with("C:/lb/LightBurn.exe")
         finally:
             root.destroy()
 
@@ -393,12 +456,13 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
 
     def test_confirm_and_import_only_imports_checked_materials(self):
         settings = Settings(
-            ezcad_exe="C:/EZCAD/EzCad2.exe",
             material_root="C:/materials",
             rules=[
                 LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
                 LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
             ],
+            profiles=_profiles(),
+            active_profile="EZCAD",
         )
         root = tk.Tk()
         root.withdraw()
@@ -477,12 +541,13 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
 
     def test_numbered_order_files_are_ready_and_importable_with_table_order_rules(self):
         settings = Settings(
-            ezcad_exe="C:/EZCAD/EzCad2.exe",
             material_root="C:/materials",
             rules=[
                 LayoutRule(keyword="front", x=0, y=0, width=10, height=10, note="front sample"),
                 LayoutRule(keyword="back", x=20, y=0, width=10, height=10, note="back sample"),
             ],
+            profiles=_profiles(),
+            active_profile="EZCAD",
         )
         root = tk.Tk()
         root.withdraw()
@@ -668,9 +733,10 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
 
     def _build_app_with_rules(self, *rules: LayoutRule) -> tuple[tk.Tk, AutoLayoutApp]:
         settings = Settings(
-            ezcad_exe="C:/EZCAD/EzCad2.exe",
             material_root="C:/materials",
             rules=list(rules),
+            profiles=_profiles(),
+            active_profile="EZCAD",
         )
         root = tk.Tk()
         root.withdraw()

@@ -12,14 +12,37 @@ DEFAULT_CONFIG_PATH = Path("config/settings.json")
 
 
 @dataclass(frozen=True)
+class EngravingProfile:
+    """One named engraving program: where it is and which keys import a file.
+
+    ``vector_hotkey`` / ``bitmap_hotkey`` are the program's import shortcuts
+    (e.g. EZCAD uses ``ctrl+b`` for curves and ``ctrl+w`` for bitmaps). Storing
+    them per profile lets one app drive any program that follows the
+    "shortcut opens a file dialog, paste the path, Enter" pattern.
+    """
+
+    name: str
+    exe_path: str
+    vector_hotkey: str = "ctrl+b"
+    bitmap_hotkey: str = "ctrl+w"
+
+
+@dataclass(frozen=True)
 class Settings:
-    ezcad_exe: str
     material_root: str
     rules: list[LayoutRule] = field(default_factory=list)
+    profiles: list[EngravingProfile] = field(default_factory=list)
+    active_profile: str = ""
+
+    @property
+    def active(self) -> EngravingProfile | None:
+        for profile in self.profiles:
+            if profile.name == self.active_profile:
+                return profile
+        return self.profiles[0] if self.profiles else None
 
 
 DEFAULT_SETTINGS = Settings(
-    ezcad_exe=r"C:\Users\Administrator\Desktop\2.7.6定制版\EzCad2.exe",
     material_root=r"C:\Users\Administrator\Desktop\ERP\素材",
     rules=[
         LayoutRule(
@@ -41,6 +64,15 @@ DEFAULT_SETTINGS = Settings(
             note="back sample",
         ),
     ],
+    profiles=[
+        EngravingProfile(
+            name="EZCAD",
+            exe_path=r"C:\Users\Administrator\Desktop\2.7.6定制版\EzCad2.exe",
+            vector_hotkey="ctrl+b",
+            bitmap_hotkey="ctrl+w",
+        ),
+    ],
+    active_profile="EZCAD",
 )
 
 
@@ -56,17 +88,35 @@ def _rule_from_dict(data: dict[str, Any]) -> LayoutRule:
     )
 
 
+def _profile_from_dict(data: dict[str, Any]) -> EngravingProfile:
+    return EngravingProfile(
+        name=str(data.get("name", "")),
+        exe_path=str(data.get("exe_path", "")),
+        vector_hotkey=str(data.get("vector_hotkey", "ctrl+b")),
+        bitmap_hotkey=str(data.get("bitmap_hotkey", "ctrl+w")),
+    )
+
+
+def _clone_profile(profile: EngravingProfile) -> EngravingProfile:
+    return EngravingProfile(
+        name=profile.name,
+        exe_path=profile.exe_path,
+        vector_hotkey=profile.vector_hotkey,
+        bitmap_hotkey=profile.bitmap_hotkey,
+    )
+
+
 def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     return {
-        "ezcad_exe": settings.ezcad_exe,
         "material_root": settings.material_root,
+        "active_profile": settings.active_profile,
+        "profiles": [asdict(profile) for profile in settings.profiles],
         "rules": [asdict(rule) for rule in settings.rules],
     }
 
 
 def _clone_settings(settings: Settings) -> Settings:
     return Settings(
-        ezcad_exe=settings.ezcad_exe,
         material_root=settings.material_root,
         rules=[
             LayoutRule(
@@ -80,6 +130,8 @@ def _clone_settings(settings: Settings) -> Settings:
             )
             for rule in settings.rules
         ],
+        profiles=[_clone_profile(profile) for profile in settings.profiles],
+        active_profile=settings.active_profile,
     )
 
 
@@ -89,10 +141,24 @@ def load_settings(path: str | Path = DEFAULT_CONFIG_PATH) -> Settings:
         return _clone_settings(DEFAULT_SETTINGS)
 
     data = json.loads(config_path.read_text(encoding="utf-8"))
+    material_root = str(data.get("material_root", DEFAULT_SETTINGS.material_root))
+    rules = [_rule_from_dict(item) for item in data.get("rules", [])]
+
+    profiles = [_profile_from_dict(item) for item in data.get("profiles", [])]
+    if not profiles:
+        # Legacy config: a single ``ezcad_exe`` becomes one EZCAD profile.
+        legacy_exe = data.get("ezcad_exe")
+        if legacy_exe:
+            profiles = [EngravingProfile(name="EZCAD", exe_path=str(legacy_exe))]
+        else:
+            profiles = [_clone_profile(profile) for profile in DEFAULT_SETTINGS.profiles]
+
+    active_profile = str(data.get("active_profile", "")) or profiles[0].name
     return Settings(
-        ezcad_exe=str(data.get("ezcad_exe", DEFAULT_SETTINGS.ezcad_exe)),
-        material_root=str(data.get("material_root", DEFAULT_SETTINGS.material_root)),
-        rules=[_rule_from_dict(item) for item in data.get("rules", [])],
+        material_root=material_root,
+        rules=rules,
+        profiles=profiles,
+        active_profile=active_profile,
     )
 
 

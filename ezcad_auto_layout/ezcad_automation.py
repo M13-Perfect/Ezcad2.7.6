@@ -10,15 +10,20 @@ from ezcad_auto_layout.models import FileType, LayoutMatch
 
 
 _KEYEVENTF_KEYUP = 0x0002
-_VK_CONTROL = 0x11
 _VK_RETURN = 0x0D
-_VK_BY_NAME = {
-    "ctrl": _VK_CONTROL,
-    "control": _VK_CONTROL,
+_NAMED_KEYS = {
+    "ctrl": 0x11,
+    "control": 0x11,
+    "shift": 0x10,
+    "alt": 0x12,
+    "menu": 0x12,
+    "win": 0x5B,
     "enter": _VK_RETURN,
-    "b": 0x42,
-    "v": 0x56,
-    "w": 0x57,
+    "return": _VK_RETURN,
+    "space": 0x20,
+    "tab": 0x09,
+    "esc": 0x1B,
+    "escape": 0x1B,
 }
 
 _CF_UNICODETEXT = 13
@@ -44,18 +49,34 @@ class EngravingWindowNotFound(RuntimeError):
 class ImportAction:
     file_path: str
     file_type: FileType
-    hotkey: tuple[str, str]
+    hotkey: str
 
 
-def hotkey_for_file_type(file_type: FileType) -> tuple[str, str]:
+def parse_hotkey(hotkey: str) -> list[int]:
+    """Turn a string like ``"ctrl+b"`` into the virtual-key codes to press.
+
+    Raises ValueError if any part is not a recognised key, so the settings UI
+    can reject a bad shortcut before it is saved.
+    """
+    parts = [part.strip() for part in hotkey.split("+") if part.strip()]
+    if not parts:
+        raise ValueError("快捷键不能为空")
+    return [_virtual_key(part) for part in parts]
+
+
+def hotkey_for_file_type(
+    file_type: FileType, vector_hotkey: str, bitmap_hotkey: str
+) -> str:
     if file_type is FileType.BITMAP:
-        return ("ctrl", "w")
+        return bitmap_hotkey
     if file_type is FileType.VECTOR:
-        return ("ctrl", "b")
+        return vector_hotkey
     raise ValueError(f"unsupported file type: {file_type}")
 
 
-def build_import_actions(matches: list[LayoutMatch]) -> list[ImportAction]:
+def build_import_actions(
+    matches: list[LayoutMatch], vector_hotkey: str, bitmap_hotkey: str
+) -> list[ImportAction]:
     actions = []
     for match in matches:
         if match.is_blocked:
@@ -65,10 +86,23 @@ def build_import_actions(matches: list[LayoutMatch]) -> list[ImportAction]:
             ImportAction(
                 file_path=match.material.path,
                 file_type=file_type,
-                hotkey=hotkey_for_file_type(file_type),
+                hotkey=hotkey_for_file_type(file_type, vector_hotkey, bitmap_hotkey),
             )
         )
     return actions
+
+
+def _virtual_key(key_name: str) -> int:
+    name = key_name.strip().lower()
+    if name in _NAMED_KEYS:
+        return _NAMED_KEYS[name]
+    if len(name) == 1 and name.isalnum():
+        return ord(name.upper())
+    if name.startswith("f") and name[1:].isdigit():
+        number = int(name[1:])
+        if 1 <= number <= 12:
+            return 0x70 + (number - 1)
+    raise ValueError(f"unsupported key: {key_name}")
 
 
 class EzcadAutomation:
@@ -157,19 +191,19 @@ class EzcadAutomation:
             self._paste_file_path_and_confirm(action.file_path)
             time.sleep(0.5)
 
-    def _send_hotkey(self, hotkey: tuple[str, str]) -> None:
+    def _send_hotkey(self, hotkey: str) -> None:
+        # Press every key in order (modifiers first, main key last), then
+        # release in reverse — the standard chord sequence.
         user32 = ctypes.windll.user32
-        modifier_vk = self._virtual_key(hotkey[0])
-        key_vk = self._virtual_key(hotkey[1])
-
-        user32.keybd_event(modifier_vk, 0, 0, 0)
-        user32.keybd_event(key_vk, 0, 0, 0)
-        user32.keybd_event(key_vk, 0, _KEYEVENTF_KEYUP, 0)
-        user32.keybd_event(modifier_vk, 0, _KEYEVENTF_KEYUP, 0)
+        virtual_keys = parse_hotkey(hotkey)
+        for vk in virtual_keys:
+            user32.keybd_event(vk, 0, 0, 0)
+        for vk in reversed(virtual_keys):
+            user32.keybd_event(vk, 0, _KEYEVENTF_KEYUP, 0)
 
     def _paste_file_path_and_confirm(self, file_path: str) -> None:
         self._set_clipboard_text(file_path)
-        self._send_hotkey(("ctrl", "v"))
+        self._send_hotkey("ctrl+v")
         time.sleep(0.1)
         user32 = ctypes.windll.user32
         user32.keybd_event(_VK_RETURN, 0, 0, 0)
@@ -207,14 +241,6 @@ class EzcadAutomation:
             user32.CloseClipboard()
             if handle:
                 kernel32.GlobalFree(handle)
-
-    @staticmethod
-    def _virtual_key(key_name: str) -> int:
-        normalized = key_name.strip().lower()
-        try:
-            return _VK_BY_NAME[normalized]
-        except KeyError as exc:
-            raise ValueError(f"unsupported key: {key_name}") from exc
 
     @staticmethod
     def _configure_clipboard_api(user32: ctypes.WinDLL, kernel32: ctypes.WinDLL) -> None:
