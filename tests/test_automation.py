@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from ezcad_auto_layout import ezcad_automation
 from ezcad_auto_layout.ezcad_automation import (
+    EngravingWindowNotFound,
     EzcadAutomation,
     ImportAction,
     build_import_actions,
@@ -67,64 +68,66 @@ class AutomationTests(unittest.TestCase):
 
         self.assertEqual(first, second)
 
-    def test_find_ezcad_window_returns_visible_matching_window(self):
+    def test_find_ezcad_window_returns_visible_window_owned_by_configured_exe(self):
         class FakeUser32:
             def __init__(self):
-                self.windows = [
-                    (101, True, "Untitled - Notepad"),
-                    (202, False, "EZCAD hidden"),
-                    (303, True, "Order 123 - EzCad2"),
-                ]
+                # (hwnd, visible)
+                self.windows = [(101, True), (202, False), (303, True)]
 
             def EnumWindows(self, callback, lparam):
-                for hwnd, _visible, _title in self.windows:
+                for hwnd, _visible in self.windows:
                     if not callback(hwnd, lparam):
                         break
                 return 1
 
             def IsWindowVisible(self, hwnd):
-                return next(visible for candidate, visible, _title in self.windows if candidate == hwnd)
+                return next(visible for candidate, visible in self.windows if candidate == hwnd)
 
-            def GetWindowTextW(self, hwnd, buffer, max_count):
-                title = next(title for candidate, _visible, title in self.windows if candidate == hwnd)
-                buffer.value = title[: max_count - 1]
-                return len(buffer.value)
+        class ProcessAwareAutomation(EzcadAutomation):
+            def _window_process_image(self, hwnd):
+                # 202 is the EZCAD process but hidden; 303 is the visible one.
+                return {
+                    101: r"C:\Windows\notepad.exe",
+                    202: r"C:\ezcad\EzCad2.exe",
+                    303: r"C:\ezcad\EzCad2.exe",
+                }.get(hwnd, "")
 
         with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
             windll.user32 = FakeUser32()
 
-            automation = EzcadAutomation("C:/ezcad/EZCAD2.exe")
+            automation = ProcessAwareAutomation("C:/ezcad/EZCAD2.exe")
 
             self.assertEqual(automation.find_ezcad_window(), 303)
 
-    def test_find_ezcad_window_skips_auto_layout_helper_window(self):
+    def test_find_ezcad_window_ignores_windows_owned_by_other_processes(self):
+        # A window whose TITLE contains "EzCad2" but is owned by another process
+        # (e.g. a file manager on the project folder) must not be matched.
         class FakeUser32:
             def __init__(self):
-                self.windows = [
-                    (111, True, "EZCAD Auto Layout"),
-                    (222, True, "Order - EzCad2"),
-                ]
+                self.windows = [(303, True), (404, True)]
 
             def EnumWindows(self, callback, lparam):
-                for hwnd, _visible, _title in self.windows:
+                for hwnd, _visible in self.windows:
                     if not callback(hwnd, lparam):
                         break
                 return 1
 
             def IsWindowVisible(self, hwnd):
-                return next(visible for candidate, visible, _title in self.windows if candidate == hwnd)
+                return next(visible for candidate, visible in self.windows if candidate == hwnd)
 
-            def GetWindowTextW(self, hwnd, buffer, max_count):
-                title = next(title for candidate, _visible, title in self.windows if candidate == hwnd)
-                buffer.value = title[: max_count - 1]
-                return len(buffer.value)
+        class ProcessAwareAutomation(EzcadAutomation):
+            def _window_process_image(self, hwnd):
+                return {
+                    303: r"C:\Windows\explorer.exe",
+                    404: r"C:\Windows\notepad.exe",
+                }.get(hwnd, "")
 
         with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
             windll.user32 = FakeUser32()
 
-            automation = EzcadAutomation("C:/ezcad/EZCAD2.exe")
+            automation = ProcessAwareAutomation("C:/ezcad/EzCad2.exe")
 
-            self.assertEqual(automation.find_ezcad_window(), 222)
+            self.assertIsNone(automation.find_ezcad_window())
 
     def test_find_ezcad_window_matches_running_process_despite_custom_title(self):
         class FakeUser32:
@@ -162,39 +165,6 @@ class AutomationTests(unittest.TestCase):
 
             self.assertEqual(automation.find_ezcad_window(), 404)
 
-    def test_find_ezcad_window_prefers_process_match_over_title_match(self):
-        class FakeUser32:
-            def __init__(self):
-                self.windows = [
-                    (303, True, "Order 123 - EzCad2"),
-                    (404, True, "激光打标系统 - 定制版"),
-                ]
-
-            def EnumWindows(self, callback, lparam):
-                for hwnd, _visible, _title in self.windows:
-                    if not callback(hwnd, lparam):
-                        break
-                return 1
-
-            def IsWindowVisible(self, hwnd):
-                return next(visible for candidate, visible, _title in self.windows if candidate == hwnd)
-
-            def GetWindowTextW(self, hwnd, buffer, max_count):
-                title = next(title for candidate, _visible, title in self.windows if candidate == hwnd)
-                buffer.value = title[: max_count - 1]
-                return len(buffer.value)
-
-        class ProcessAwareAutomation(EzcadAutomation):
-            def _window_process_image(self, hwnd):
-                return {404: r"C:\ezcad\EzCad2.exe"}.get(hwnd, "")
-
-        with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
-            windll.user32 = FakeUser32()
-
-            automation = ProcessAwareAutomation("C:/ezcad/EzCad2.exe")
-
-            self.assertEqual(automation.find_ezcad_window(), 404)
-
     def test_focus_ezcad_window_raises_when_window_not_found(self):
         class MissingWindowAutomation(EzcadAutomation):
             def find_ezcad_window(self):
@@ -223,7 +193,7 @@ class AutomationTests(unittest.TestCase):
         user32.ShowWindow.assert_called_once_with(303, 9)
         user32.SetForegroundWindow.assert_called_once_with(303)
 
-    def test_ensure_started_focuses_existing_window_without_starting_process(self):
+    def test_ensure_started_focuses_existing_window(self):
         class ExistingWindowAutomation(EzcadAutomation):
             def __init__(self, ezcad_exe):
                 super().__init__(ezcad_exe)
@@ -237,71 +207,31 @@ class AutomationTests(unittest.TestCase):
 
         automation = ExistingWindowAutomation(__file__)
 
-        with patch.object(automation, "_start_ezcad_process") as start_ezcad_process:
-            automation.ensure_started()
+        automation.ensure_started()
 
-        start_ezcad_process.assert_not_called()
         self.assertEqual(automation.focus_calls, 1)
 
-    def test_ensure_started_starts_with_shell_execute_and_waits_for_window(self):
-        class StartingWindowAutomation(EzcadAutomation):
+    def test_ensure_started_raises_without_launching_when_window_missing(self):
+        class NoWindowAutomation(EzcadAutomation):
             def __init__(self, ezcad_exe):
-                super().__init__(ezcad_exe, startup_timeout=3, poll_interval=0.1)
-                self.started = False
+                super().__init__(ezcad_exe)
                 self.focus_calls = 0
 
             def find_ezcad_window(self):
-                return 303 if self.started else None
-
-            def _start_ezcad_process(self, exe_path):
-                self.started = True
+                return None
 
             def focus_ezcad_window(self):
                 self.focus_calls += 1
 
-        automation = StartingWindowAutomation(__file__)
+        automation = NoWindowAutomation("C:/ezcad/EzCad2.exe")
 
-        with patch("ezcad_auto_layout.ezcad_automation.time.sleep") as sleep:
+        with self.assertRaises(EngravingWindowNotFound) as ctx:
             automation.ensure_started()
 
-        sleep.assert_not_called()
-        self.assertEqual(automation.focus_calls, 1)
-
-    def test_ensure_started_reports_timeout_when_started_process_has_no_window(self):
-        class NoWindowAutomation(EzcadAutomation):
-            def __init__(self, ezcad_exe):
-                super().__init__(ezcad_exe, startup_timeout=0, poll_interval=0)
-                self.start_calls = 0
-
-            def find_ezcad_window(self):
-                return None
-
-            def _start_ezcad_process(self, exe_path):
-                self.start_calls += 1
-
-        automation = NoWindowAutomation(__file__)
-
-        with self.assertRaisesRegex(RuntimeError, "EZCAD window not found after startup"):
-            automation.ensure_started()
-
-        self.assertEqual(automation.start_calls, 1)
-
-    def test_ensure_started_checks_window_before_missing_exe_error(self):
-        class MissingWindowAutomation(EzcadAutomation):
-            def __init__(self, ezcad_exe):
-                super().__init__(ezcad_exe)
-                self.find_calls = 0
-
-            def find_ezcad_window(self):
-                self.find_calls += 1
-                return None
-
-        automation = MissingWindowAutomation("C:/ezcad/missing/EZCAD2.exe")
-
-        with self.assertRaises(FileNotFoundError):
-            automation.ensure_started()
-
-        self.assertEqual(automation.find_calls, 1)
+        # The error carries the exe path so the GUI can name the program, and no
+        # window was focused/launched.
+        self.assertEqual(ctx.exception.exe_path, "C:/ezcad/EzCad2.exe")
+        self.assertEqual(automation.focus_calls, 0)
 
     def test_import_files_focuses_before_each_action(self):
         class RecordingAutomation(EzcadAutomation):

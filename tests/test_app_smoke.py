@@ -11,7 +11,7 @@ except ImportError:
 
 from ezcad_auto_layout.app import AutoLayoutApp
 from ezcad_auto_layout.config import Settings
-from ezcad_auto_layout.ezcad_automation import ImportAction
+from ezcad_auto_layout.ezcad_automation import EngravingWindowNotFound, ImportAction
 from ezcad_auto_layout.models import FileType, LayoutMatch, LayoutRule, MaterialFile
 
 
@@ -337,6 +337,30 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             automation.ensure_started.assert_called_once()
             automation.import_files.assert_called_once_with([action])
             showinfo.assert_called_once()
+        finally:
+            root.destroy()
+
+    def test_import_prompts_to_open_software_when_window_missing(self):
+        root, app = self._build_app()
+        try:
+            self._run_successful_search(app)
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo") as showinfo,
+                patch("ezcad_auto_layout.app.messagebox.showwarning") as showwarning,
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.build_import_actions", return_value=[]),
+                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+            ):
+                automation = automation_class.return_value
+                automation.ensure_started.side_effect = EngravingWindowNotFound("C:/EZCAD/EzCad2.exe")
+                app.confirm_and_import()
+
+            showwarning.assert_called_once()
+            self.assertIn("EzCad2.exe", showwarning.call_args.args[1])
+            automation.import_files.assert_not_called()
+            showinfo.assert_not_called()
         finally:
             root.destroy()
 

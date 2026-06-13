@@ -24,11 +24,20 @@ _VK_BY_NAME = {
 _CF_UNICODETEXT = 13
 _GMEM_MOVEABLE = 0x0002
 _SW_RESTORE = 9
-_SW_SHOWNORMAL = 1
-_SHELL_EXECUTE_SUCCESS_THRESHOLD = 32
-_WINDOW_TITLE_BUFFER_LENGTH = 512
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _PROCESS_IMAGE_BUFFER_LENGTH = 32768
+
+
+class EngravingWindowNotFound(RuntimeError):
+    """Raised when the engraving software window is not open.
+
+    Carries the configured executable path so the GUI can tell the operator
+    exactly which program to open by hand instead of silently launching it.
+    """
+
+    def __init__(self, exe_path: str) -> None:
+        self.exe_path = exe_path
+        super().__init__(f"engraving window not found: {exe_path}")
 
 
 @dataclass(frozen=True)
@@ -62,24 +71,24 @@ def build_import_actions(matches: list[LayoutMatch]) -> list[ImportAction]:
     return actions
 
 
-def _is_ezcad_window_title(title: str) -> bool:
-    normalized = title.casefold()
-    return "ezcad" in normalized and "auto layout" not in normalized
-
-
 class EzcadAutomation:
-    def __init__(self, ezcad_exe: str, startup_timeout: float = 20.0, poll_interval: float = 0.25):
+    def __init__(self, ezcad_exe: str):
         self.ezcad_exe = ezcad_exe
-        self.startup_timeout = startup_timeout
-        self.poll_interval = poll_interval
 
     def find_ezcad_window(self) -> int | None:
-        # Customized EZCAD builds often rename the window title, so match by
-        # the owning process executable first and fall back to the title.
-        user32 = ctypes.windll.user32
+        """First visible top-level window owned by the configured engraving exe.
+
+        Matching is by process executable only. Window-title text is ignored on
+        purpose: a loose "ezcad" title match also caught unrelated windows (for
+        example a file manager showing the ``Ezcad2.7.6`` project folder), which
+        would defeat the not-running prompt and could send keystrokes to the
+        wrong window.
+        """
         target_exe = Path(self.ezcad_exe).name.casefold()
-        process_matches: list[int] = []
-        title_matches: list[int] = []
+        if not target_exe:
+            return None
+        user32 = ctypes.windll.user32
+        found: list[int] = []
         callback_type = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
             wintypes.BOOL,
             wintypes.HWND,
@@ -89,26 +98,15 @@ class EzcadAutomation:
         def enum_window(hwnd: int, _lparam: int) -> bool:
             if not user32.IsWindowVisible(hwnd):
                 return True
-
-            title = ctypes.create_unicode_buffer(_WINDOW_TITLE_BUFFER_LENGTH)
-            user32.GetWindowTextW(hwnd, title, len(title))
-            if "auto layout" in title.value.casefold():
-                return True
             image_name = Path(self._window_process_image(hwnd)).name.casefold()
-            if target_exe and image_name == target_exe:
-                process_matches.append(hwnd)
+            if image_name == target_exe:
+                found.append(hwnd)
                 return False
-            if _is_ezcad_window_title(title.value):
-                title_matches.append(hwnd)
             return True
 
         callback = callback_type(enum_window)
         user32.EnumWindows(callback, 0)
-        if process_matches:
-            return process_matches[0]
-        if title_matches:
-            return title_matches[0]
-        return None
+        return found[0] if found else None
 
     def _window_process_image(self, hwnd: int) -> str:
         """Full executable path of the process owning hwnd, or "" if unavailable."""
@@ -144,35 +142,12 @@ class EzcadAutomation:
             raise RuntimeError("Failed to activate EZCAD window")
 
     def ensure_started(self) -> None:
-        if self.find_ezcad_window() is not None:
-            self.focus_ezcad_window()
-            return
-
-        exe_path = Path(self.ezcad_exe)
-        if not exe_path.exists():
-            raise FileNotFoundError(self.ezcad_exe)
-        self._start_ezcad_process(exe_path)
-
-        deadline = time.monotonic() + self.startup_timeout
-        while time.monotonic() <= deadline:
-            if self.find_ezcad_window() is not None:
-                self.focus_ezcad_window()
-                return
-            time.sleep(self.poll_interval)
-        raise RuntimeError("EZCAD window not found after startup")
-
-    def _start_ezcad_process(self, exe_path: Path) -> None:
-        shell32 = ctypes.windll.shell32
-        result = shell32.ShellExecuteW(
-            None,
-            "open",
-            str(exe_path),
-            None,
-            str(exe_path.parent),
-            _SW_SHOWNORMAL,
-        )
-        if result <= _SHELL_EXECUTE_SUCCESS_THRESHOLD:
-            raise OSError(f"Failed to start EZCAD: ShellExecuteW returned {result}")
+        # Never auto-launch the engraving software: a second instance can clash
+        # with the one already running. If no window is open, signal the GUI to
+        # ask the operator to open it by hand.
+        if self.find_ezcad_window() is None:
+            raise EngravingWindowNotFound(self.ezcad_exe)
+        self.focus_ezcad_window()
 
     def import_files(self, actions: list[ImportAction]) -> None:
         for action in actions:

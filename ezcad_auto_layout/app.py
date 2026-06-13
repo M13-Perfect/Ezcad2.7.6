@@ -13,7 +13,7 @@ except ImportError:  # Preview degrades to text-only when Pillow is missing.
     ImageTk = None
 
 from .config import DEFAULT_CONFIG_PATH, Settings, load_settings, save_settings
-from .ezcad_automation import EzcadAutomation, build_import_actions
+from .ezcad_automation import EngravingWindowNotFound, EzcadAutomation, build_import_actions
 from .models import FileType, LayoutMatch, LayoutRule, MaterialFile
 from .rules import apply_layout_rules, has_blocked_matches
 from .search import find_materials
@@ -598,6 +598,13 @@ class AutoLayoutApp:
             automation = EzcadAutomation(settings.ezcad_exe)
             automation.ensure_started()
             automation.import_files(actions)
+        except EngravingWindowNotFound as exc:
+            program = Path(exc.exe_path).name or "雕刻软件"
+            messagebox.showwarning(
+                "未检测到雕刻软件",
+                f"未检测到雕刻软件窗口，请先手动打开「{program}」后，再点「导入」。\n\n程序位置：{exc.exe_path}",
+            )
+            return
         except Exception as exc:  # Keep operator-visible failures at the GUI boundary.
             messagebox.showerror("导入失败", str(exc))
             return
