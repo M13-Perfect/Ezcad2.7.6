@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -9,11 +10,27 @@ from typing import Any
 from .models import LayoutRule
 
 
+def _is_writable(directory: Path) -> bool:
+    try:
+        probe = directory / ".ezcad_write_test"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def _default_config_path() -> Path:
-    # When packaged with PyInstaller, store the config next to the executable so
-    # it stays visible and writable; from source, use the project-relative path.
+    # Packaged app: keep the config next to the executable when that folder is
+    # writable (portable / per-user install), otherwise fall back to %APPDATA%
+    # (e.g. installed under Program Files). From source, use the relative path.
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent / "config" / "settings.json"
+        exe_dir = Path(sys.executable).parent
+        if _is_writable(exe_dir):
+            return exe_dir / "config" / "settings.json"
+        appdata = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+        base = Path(appdata) if appdata else exe_dir
+        return base / "EzcadAutoLayout" / "settings.json"
     return Path("config/settings.json")
 
 

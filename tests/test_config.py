@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -161,14 +162,27 @@ class ConfigTests(unittest.TestCase):
         with patch.object(sys, "frozen", False, create=True):
             self.assertEqual(config_module._default_config_path(), Path("config/settings.json"))
 
-    def test_default_config_path_sits_next_to_frozen_executable(self):
+    def test_frozen_config_sits_next_to_exe_when_writable(self):
         with (
             patch.object(sys, "frozen", True, create=True),
             patch.object(sys, "executable", r"C:\app\EzcadAutoLayout.exe"),
+            patch.object(config_module, "_is_writable", return_value=True),
         ):
             self.assertEqual(
                 config_module._default_config_path(),
                 Path(r"C:\app") / "config" / "settings.json",
+            )
+
+    def test_frozen_config_falls_back_to_appdata_when_exe_dir_readonly(self):
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "executable", r"C:\Program Files\App\EzcadAutoLayout.exe"),
+            patch.object(config_module, "_is_writable", return_value=False),
+            patch.dict(os.environ, {"APPDATA": r"C:\Users\op\AppData\Roaming"}),
+        ):
+            self.assertEqual(
+                config_module._default_config_path(),
+                Path(r"C:\Users\op\AppData\Roaming") / "EzcadAutoLayout" / "settings.json",
             )
 
 

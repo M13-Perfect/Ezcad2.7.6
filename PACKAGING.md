@@ -6,13 +6,13 @@
 
 | 方式 | 是什么 | 适合 | 缺点 |
 |------|--------|------|------|
-| **绿色版(推荐)** | 一个文件夹打成 zip,解压即用 | 给客户的常规交付 | 是个文件夹,得整体保留 |
+| **安装包(已做)** | 双击安装、开始菜单/桌面快捷键、可卸载 | 给客户的正式交付 | —— |
+| 绿色版(已做) | 一个文件夹打成 zip,解压即用 | 免安装/U 盘携带 | 是个文件夹,得整体保留 |
 | 单文件 exe | 一个 .exe | 自己临时用、单台机器 | 火绒等杀软易误报;启动慢;配置易丢 |
-| 正规安装包 | 双击安装、桌面快捷键、可卸载 | 量产、对外正式发布 | 需额外装 Inno Setup 打包 |
 
-**为什么不推荐单文件 exe**:它每次启动要把自己解压到临时目录 → 启动慢、且"自解压"行为常被火绒等国产杀软误判;配置文件 `settings.json` 也会落到不确定的位置。绿色版即时启动、误报低、配置就在文件夹里看得见。
+**为什么不用单文件 exe**:它每次启动要把自己解压到临时目录 → 启动慢、且"自解压"行为常被火绒等国产杀软误判;配置文件 `settings.json` 也会落到不确定位置。
 
-## 构建绿色版
+## 一键构建
 
 需要**标准 Windows Python 3.12**(不是 msys2 的 python)。在项目根目录运行:
 
@@ -20,10 +20,21 @@
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-产物:`dist\EzcadAutoLayout\`(约 39 MB,含 `EzcadAutoLayout.exe` 和 `_internal` 依赖目录)。
-把**整个 `EzcadAutoLayout` 文件夹**压成 zip 交给客户,解压后双击 `EzcadAutoLayout.exe` 即可。
+会依次产出(都在 `release\`):
 
-当前已生成:`release\EzcadAutoLayout-v0.1.0.zip`(约 18 MB)。
+- `EzcadAutoLayout-Setup-v0.1.0.exe`(约 12 MB)—— **安装包**,给客户的首选。
+- `EzcadAutoLayout-v0.1.0.zip`(约 14 MB)—— 绿色版,解压双击 `EzcadAutoLayout.exe` 即用。
+
+打包体积约 31 MB(内含整个 Python 运行时,客户机器无需装 Python;与 EZCAD 本体 42.5 MB 同量级)。已排除用不到的 AVIF 编解码器省了 7.5 MB;**不用 UPX 压缩**——它虽能再压一半,但 UPX 包正是火绒最易误报的。
+
+## 安装包行为
+
+- **用户级安装,不需要管理员/UAC**:装到 `%LocalAppData%\Programs\EzcadAutoLayout`。
+- 自动建开始菜单快捷键、可选桌面快捷键、"添加或删除程序"里有卸载项。
+- 该目录可写,所以配置 `settings.json` 就存在程序目录的 `config\` 下。
+- 卸载会清掉程序和配置,不留垃圾(已验证装→卸全流程)。
+
+> 如需装到 `Program Files`(系统级、需管理员),应用会自动把配置改存到 `%APPDATA%\EzcadAutoLayout\`(因为 Program Files 普通用户不可写)。
 
 ## 客户首次运行要配置的项
 

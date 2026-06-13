@@ -19,8 +19,23 @@ py -3.12 -m PyInstaller `
     --noconfirm --clean --windowed `
     --name EzcadAutoLayout `
     --hidden-import PIL.ImageTk `
+    --exclude-module PIL.AvifImagePlugin `
     main.py
 
-Write-Host ""
 Write-Host "Build done -> dist\EzcadAutoLayout\EzcadAutoLayout.exe"
-Write-Host "Zip the dist\EzcadAutoLayout folder and hand that to the customer."
+
+# Portable "green" deliverable: zip the one-folder build.
+New-Item -ItemType Directory -Force release | Out-Null
+Compress-Archive -Path dist\EzcadAutoLayout -DestinationPath release\EzcadAutoLayout-v0.1.0.zip -Force
+Write-Host "Green zip -> release\EzcadAutoLayout-v0.1.0.zip"
+
+# Installer (double-click install + uninstall) if Inno Setup is available.
+$iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+if ($iscc) {
+    Write-Host "Compiling installer with Inno Setup..."
+    & $iscc installer.iss | Out-Null
+    Write-Host "Installer -> release\EzcadAutoLayout-Setup-v0.1.0.exe"
+} else {
+    Write-Host "Inno Setup (iscc) not found; skipping installer."
+    Write-Host "Install it user-level with: scoop bucket add extras; scoop install inno-setup"
+}
