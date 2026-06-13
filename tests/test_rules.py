@@ -1,7 +1,7 @@
 import unittest
 
 from ezcad_auto_layout.models import FileType, LayoutRule, MaterialFile
-from ezcad_auto_layout.rules import apply_layout_rules, has_blocked_matches
+from ezcad_auto_layout.rules import apply_layout_rules, group_matches, has_blocked_matches
 
 
 class RuleTests(unittest.TestCase):
@@ -107,6 +107,55 @@ class RuleTests(unittest.TestCase):
 
         self.assertIs(matches[0].rule, first_rule)
         self.assertIs(matches[1].rule, second_rule)
+
+
+class GroupMatchesTests(unittest.TestCase):
+    def test_same_design_formats_fold_into_one_group_preferring_vector(self):
+        rule = LayoutRule(keyword="front", x=0, y=0, width=10, height=10)
+        materials = [
+            MaterialFile(path="C:/m/X-1.png", file_type=FileType.BITMAP),
+            MaterialFile(path="C:/m/X-1.dxf", file_type=FileType.VECTOR),
+            MaterialFile(path="C:/m/X-1.svg", file_type=FileType.VECTOR),
+        ]
+        groups = group_matches(apply_layout_rules(materials, [rule]))
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0].variants), 3)
+        self.assertTrue(groups[0].selected.material.path.endswith(".dxf"))
+        self.assertEqual(groups[0].name, "X-1")
+
+    def test_different_designs_stay_separate(self):
+        front_rule = LayoutRule(keyword="front", x=0, y=0, width=10, height=10)
+        back_rule = LayoutRule(keyword="back", x=20, y=0, width=10, height=10)
+        materials = [
+            MaterialFile(path="C:/m/X-1.dxf", file_type=FileType.VECTOR),
+            MaterialFile(path="C:/m/X-2.png", file_type=FileType.BITMAP),
+        ]
+        groups = group_matches(apply_layout_rules(materials, [front_rule, back_rule]))
+
+        self.assertEqual(len(groups), 2)
+        self.assertEqual([group.name for group in groups], ["X-1", "X-2"])
+
+    def test_same_name_in_different_folders_stays_separate(self):
+        rule = LayoutRule(keyword="front", x=0, y=0, width=10, height=10)
+        materials = [
+            MaterialFile(path="C:/m/a/X-1.png", file_type=FileType.BITMAP),
+            MaterialFile(path="C:/m/b/X-1.png", file_type=FileType.BITMAP),
+        ]
+        groups = group_matches(apply_layout_rules(materials, [rule]))
+
+        self.assertEqual(len(groups), 2)
+
+    def test_group_falls_back_to_best_format_when_none_importable(self):
+        materials = [
+            MaterialFile(path="C:/m/X-9.png", file_type=FileType.BITMAP),
+            MaterialFile(path="C:/m/X-9.dxf", file_type=FileType.VECTOR),
+        ]
+        # No rule matches sequence 9, so both variants are blocked.
+        groups = group_matches(apply_layout_rules(materials, []))
+
+        self.assertEqual(len(groups), 1)
+        self.assertTrue(groups[0].selected.material.path.endswith(".dxf"))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ezcad_auto_layout.models import FileType
-from ezcad_auto_layout.search import find_materials
+from ezcad_auto_layout.search import find_materials, normalize_order_number
 
 
 class SearchTests(unittest.TestCase):
@@ -67,6 +67,34 @@ class SearchTests(unittest.TestCase):
 
             self.assertEqual([item.name for item in results], ["a123_FRONT.PNG"])
             self.assertEqual(results[0].file_type, FileType.BITMAP)
+
+    def test_find_materials_normalizes_polluted_scan_to_find_every_side(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("1~4042176032-1.dxf", "1~4042176032-1.png", "1~4042176032-2.dxf"):
+                (root / name).write_bytes(b"fake")
+
+            # Scanning the full label (with -1 suffix) still returns the -2 side.
+            results = find_materials(root, "1~4042176032-1")
+
+            self.assertEqual(len(results), 3)
+
+
+class NormalizeOrderNumberTests(unittest.TestCase):
+    def test_strips_quantity_prefix_and_sequence_suffix(self):
+        self.assertEqual(normalize_order_number("1~4042176032-1"), "4042176032")
+
+    def test_keeps_plain_order_number(self):
+        self.assertEqual(normalize_order_number("4042176032"), "4042176032")
+
+    def test_strips_sequence_suffix_without_prefix(self):
+        self.assertEqual(normalize_order_number("4042176032-2"), "4042176032")
+
+    def test_strips_prefix_without_sequence(self):
+        self.assertEqual(normalize_order_number("2~4042176032"), "4042176032")
+
+    def test_strips_underscore_sequence(self):
+        self.assertEqual(normalize_order_number("4042176032_3"), "4042176032")
 
 
 if __name__ == "__main__":

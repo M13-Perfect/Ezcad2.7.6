@@ -320,70 +320,135 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_confirm_and_import_only_imports_checked_materials(self):
+    def _build_app_with_rules(self, *rules: LayoutRule) -> tuple[tk.Tk, AutoLayoutApp]:
         settings = Settings(
             ezcad_exe="C:/EZCAD/EzCad2.exe",
             material_root="C:/materials",
-            rules=[
-                LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
-                LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
-            ],
+            rules=list(rules),
         )
         root = tk.Tk()
         root.withdraw()
+        with patch("ezcad_auto_layout.app.load_settings", return_value=settings):
+            app = AutoLayoutApp(root)
+        return root, app
+
+    def test_same_design_formats_fold_into_one_group_preferring_vector(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
         try:
-            with patch("ezcad_auto_layout.app.load_settings", return_value=settings):
-                app = AutoLayoutApp(root)
             with tempfile.TemporaryDirectory() as tmp:
-                first = f"{tmp}/4042176032-1.dxf"
-                second = f"{tmp}/4042176032-1.png"
-                third = f"{tmp}/4042176032-2.svg"
-                for path in (first, second, third):
-                    with open(path, "wb") as handle:
-                        handle.write(b"fake")
+                for name in ("4042176032-1.dxf", "4042176032-1.png", "4042176032-2.svg"):
+                    (Path(tmp) / name).write_bytes(b"fake")
 
                 app.order_var.set("4042176032")
                 app.material_root_var.set(tmp)
                 app.search_materials()
 
-            result_items = app.results_tree.get_children()
-            app._toggle_import_check(result_items[0])
+            # dxf + png of -1 fold into a single design row; -2 is the second.
+            self.assertEqual(len(app.results_tree.get_children()), 2)
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
                 patch("ezcad_auto_layout.app.messagebox.showinfo"),
                 patch("ezcad_auto_layout.app.save_settings"),
                 patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
-                patch("ezcad_auto_layout.app.EzcadAutomation") as automation_class,
+                patch("ezcad_auto_layout.app.EzcadAutomation"),
             ):
-                automation = automation_class.return_value
                 app.confirm_and_import()
 
             selected_matches = build_import_actions.call_args.args[0]
             self.assertEqual(
                 [Path(match.material.path).name for match in selected_matches],
-                [Path(second).name, Path(third).name],
+                ["4042176032-1.dxf", "4042176032-2.svg"],
             )
-            automation.import_files.assert_called_once_with(build_import_actions.return_value)
         finally:
             root.destroy()
 
-    def test_unselected_blocked_materials_do_not_block_selected_ready_imports(self):
+    def test_unchecking_a_group_excludes_it_from_import(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in ("4042176032-1.dxf", "4042176032-1.png", "4042176032-2.svg"):
+                    (Path(tmp) / name).write_bytes(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            rows = app.results_tree.get_children()
+            app._toggle_import_check(rows[1])  # drop the -2 design
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation"),
+            ):
+                app.confirm_and_import()
+
+            selected_matches = build_import_actions.call_args.args[0]
+            self.assertEqual(
+                [Path(match.material.path).name for match in selected_matches],
+                ["4042176032-1.dxf"],
+            )
+        finally:
+            root.destroy()
+
+    def test_clicking_format_column_cycles_to_alternate_format(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in ("4042176032-1.dxf", "4042176032-1.png", "4042176032-1.svg"):
+                    (Path(tmp) / name).write_bytes(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            rows = app.results_tree.get_children()
+            self.assertEqual(len(rows), 1)
+            first_format = Path(app.groups[0].selected.material.path).name
+            self.assertEqual(first_format, "4042176032-1.dxf")  # vector preferred
+
+            app._cycle_group_format(rows[0])
+            self.assertNotEqual(Path(app.groups[0].selected.material.path).name, first_format)
+
+            with (
+                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
+                patch("ezcad_auto_layout.app.messagebox.showinfo"),
+                patch("ezcad_auto_layout.app.save_settings"),
+                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
+                patch("ezcad_auto_layout.app.EzcadAutomation"),
+            ):
+                app.confirm_and_import()
+
+            selected_matches = build_import_actions.call_args.args[0]
+            self.assertEqual(len(selected_matches), 1)
+            self.assertEqual(
+                Path(selected_matches[0].material.path).name,
+                Path(app.groups[0].selected.material.path).name,
+            )
+        finally:
+            root.destroy()
+
+    def test_unchecked_blocked_materials_do_not_block_checked_ready_imports(self):
         root, app = self._build_app()
         try:
-            ready_material = MaterialFile(path="C:/materials/A123_front.png", file_type=FileType.BITMAP)
-            unsupported_material = MaterialFile(path="C:/materials/A123_notes.txt", file_type=FileType.UNSUPPORTED)
-            rule = self._settings().rules[0]
-            app.matches = [
-                LayoutMatch(material=ready_material, rule=rule),
-                LayoutMatch(material=unsupported_material, rule=None),
-            ]
-            app.order_var.set("A123")
-            app.material_root_var.set("C:/materials")
-            app.last_search_order = "A123"
-            app.last_material_root = "C:/materials"
-            app.last_rule_signature = app._rule_signature(app._rules_from_table())
-            app._refresh_results()
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "A123_front.png").write_bytes(b"fake")  # ready
+                (Path(tmp) / "A123_notes.txt").write_bytes(b"fake")  # unsupported
+
+                app.order_var.set("A123")
+                app.material_root_var.set(tmp)
+                app.search_materials()
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
@@ -397,7 +462,10 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 app.confirm_and_import()
 
             selected_matches = build_import_actions.call_args.args[0]
-            self.assertEqual([match.material.path for match in selected_matches], [ready_material.path])
+            self.assertEqual(
+                [Path(match.material.path).name for match in selected_matches],
+                ["A123_front.png"],
+            )
             showwarning.assert_not_called()
             automation.import_files.assert_called_once_with(build_import_actions.return_value)
         finally:
@@ -588,6 +656,63 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 self.assertIn("A123_front.png", info)
                 self.assertIn("大小", info)
                 self.assertIn("修改", info)
+        finally:
+            root.destroy()
+
+    def test_status_warns_when_a_rule_matches_no_material(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                # Only the front (-1) side exists; the back (-2) side is missing.
+                (Path(tmp) / "4042176032-1.dxf").write_bytes(b"fake")
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            text = app.status_label.cget("text")
+            self.assertIn("back", text)
+            self.assertIn("漏件", text)
+        finally:
+            root.destroy()
+
+    def test_status_reports_success_when_every_rule_matches(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "4042176032-1.dxf").write_bytes(b"fake")
+                (Path(tmp) / "4042176032-2.png").write_bytes(b"fake")
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            text = app.status_label.cget("text")
+            self.assertIn("已找到", text)
+            self.assertNotIn("漏件", text)
+        finally:
+            root.destroy()
+
+    def test_polluted_order_scan_still_finds_both_sides(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "1~4042176032-1.dxf").write_bytes(b"fake")
+                (Path(tmp) / "1~4042176032-2.dxf").write_bytes(b"fake")
+                # Scanner fed the whole label including quantity prefix and -1 suffix.
+                app.order_var.set("1~4042176032-1")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            self.assertEqual(len(app.results_tree.get_children()), 2)
+            self.assertNotIn("漏件", app.status_label.cget("text"))
         finally:
             root.destroy()
 
