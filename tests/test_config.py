@@ -1,8 +1,11 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from ezcad_auto_layout import config as config_module
 from ezcad_auto_layout.config import (
     DEFAULT_SETTINGS,
     EngravingProfile,
@@ -152,6 +155,21 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.rules[0].x, 1.0)
             self.assertEqual(settings.rules[0].width, 3.0)
             self.assertEqual(settings.rules[0].note, "Logo")
+
+
+    def test_default_config_path_is_project_relative_from_source(self):
+        with patch.object(sys, "frozen", False, create=True):
+            self.assertEqual(config_module._default_config_path(), Path("config/settings.json"))
+
+    def test_default_config_path_sits_next_to_frozen_executable(self):
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "executable", r"C:\app\EzcadAutoLayout.exe"),
+        ):
+            self.assertEqual(
+                config_module._default_config_path(),
+                Path(r"C:\app") / "config" / "settings.json",
+            )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,15 @@ from typing import Any
 from .models import LayoutRule
 
 
-DEFAULT_CONFIG_PATH = Path("config/settings.json")
+def _default_config_path() -> Path:
+    # When packaged with PyInstaller, store the config next to the executable so
+    # it stays visible and writable; from source, use the project-relative path.
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "config" / "settings.json"
+    return Path("config/settings.json")
+
+
+DEFAULT_CONFIG_PATH = _default_config_path()
 
 
 @dataclass(frozen=True)
