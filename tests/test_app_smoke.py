@@ -336,7 +336,10 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             automation_class.assert_called_once_with("C:/EZCAD/EzCad2.exe")
             automation.ensure_started.assert_called_once()
             automation.import_files.assert_called_once_with([action])
-            showinfo.assert_called_once()
+            # Success stays in the engraving software: no modal popup, just a
+            # quiet status note in this window.
+            showinfo.assert_not_called()
+            self.assertIn("已导入", app.status_label.cget("text"))
         finally:
             root.destroy()
 

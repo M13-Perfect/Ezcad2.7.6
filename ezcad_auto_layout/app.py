@@ -608,7 +608,13 @@ class AutoLayoutApp:
         except Exception as exc:  # Keep operator-visible failures at the GUI boundary.
             messagebox.showerror("导入失败", str(exc))
             return
-        messagebox.showinfo("导入完成", "素材已导入 EZCAD")
+        # On success, leave the engraving software in the foreground showing the
+        # result: no modal dialog (which would pull focus back to this app) —
+        # just a quiet status note the operator sees when they return.
+        self.status_label.configure(
+            text=f"✓ 已导入 {len(selected_matches)} 个素材到雕刻软件",
+            foreground="#1a7f37",
+        )
 
     def _current_settings(self) -> Settings:
         return Settings(
