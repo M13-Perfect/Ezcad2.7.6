@@ -71,22 +71,3 @@ class LayoutMatch:
         if self.rule is None:
             return "missing rule"
         return "ready"
-
-
-@dataclass
-class MaterialGroup:
-    """One design (e.g. ``1~4042176032-1``) with its interchangeable format variants.
-
-    The dxf/png/svg files of a single design are alternate formats of the same
-    artwork, not separate pieces, so they are folded into one selectable row.
-    ``selected_index`` is the variant that will actually be imported.
-    """
-
-    key: str
-    name: str
-    variants: list[LayoutMatch]
-    selected_index: int = 0
-
-    @property
-    def selected(self) -> LayoutMatch:
-        return self.variants[self.selected_index]

@@ -14,8 +14,8 @@ except ImportError:  # Preview degrades to text-only when Pillow is missing.
 
 from .config import DEFAULT_CONFIG_PATH, Settings, load_settings, save_settings
 from .ezcad_automation import EzcadAutomation, build_import_actions
-from .models import FileType, LayoutMatch, LayoutRule, MaterialFile, MaterialGroup
-from .rules import apply_layout_rules, group_matches, has_blocked_matches
+from .models import FileType, LayoutMatch, LayoutRule, MaterialFile
+from .rules import apply_layout_rules, has_blocked_matches
 from .search import find_materials
 
 
@@ -35,7 +35,6 @@ class AutoLayoutApp:
         self.settings = load_settings(DEFAULT_CONFIG_PATH)
         self.matches: list[LayoutMatch] = []
         self.materials: list[MaterialFile] = []
-        self.groups: list[MaterialGroup] = []
         self.checked_items: set[str] = set()
         self.last_search_order = ""
         self.last_material_root = ""
@@ -45,7 +44,6 @@ class AutoLayoutApp:
         self.order_var = tk.StringVar(master=root)
         self.material_root_var = tk.StringVar(master=root, value=self.settings.material_root)
         self.ezcad_exe_var = tk.StringVar(master=root, value=self.settings.ezcad_exe)
-        self.format_var = tk.IntVar(master=root)
 
         self._build_ui()
         self._load_rules_to_table()
@@ -96,11 +94,6 @@ class AutoLayoutApp:
         actions.grid(row=1, column=0, sticky="ew", pady=(8, 8))
         ttk.Button(actions, text="保存规则", command=self.save_rules).pack(side="left")
         ttk.Button(actions, text="导入", command=self.confirm_and_import).pack(side="left", padx=(6, 0))
-        ttk.Label(
-            actions,
-            text="勾选=导入 · 选中某行后在右侧预览处选择导入格式",
-            foreground="#666666",
-        ).pack(side="right")
         self.status_label = ttk.Label(actions, text="")
         self.status_label.pack(side="left", padx=(12, 0))
 
@@ -126,7 +119,7 @@ class AutoLayoutApp:
             self.results_tree,
             {
                 "import": ("导入", 50),
-                "type": ("格式", 110),
+                "type": ("类型", 70),
                 "rule": ("规则", 90),
                 "x": ("X", 60),
                 "y": ("Y", 60),
@@ -145,9 +138,7 @@ class AutoLayoutApp:
         self.results_tree.bind("<<TreeviewSelect>>", self._update_preview)
         results_scroll = ttk.Scrollbar(results_frame, orient=tk.VERTICAL, command=self.results_tree.yview)
         results_scroll.grid(row=0, column=1, sticky="ns")
-        results_xscroll = ttk.Scrollbar(results_frame, orient=tk.HORIZONTAL, command=self.results_tree.xview)
-        results_xscroll.grid(row=1, column=0, sticky="ew")
-        self.results_tree.configure(yscrollcommand=results_scroll.set, xscrollcommand=results_xscroll.set)
+        self.results_tree.configure(yscrollcommand=results_scroll.set)
         results_split.add(results_frame, weight=3)
 
         preview_frame = ttk.Frame(results_split, padding=(8, 0, 0, 0), width=320)
@@ -158,8 +149,6 @@ class AutoLayoutApp:
         self.preview_image_label.grid(row=1, column=0, sticky="nsew", pady=(4, 4))
         self.preview_info_label = ttk.Label(preview_frame, justify="left", wraplength=300)
         self.preview_info_label.grid(row=2, column=0, sticky="ew")
-        self.format_selector = ttk.Frame(preview_frame)
-        self.format_selector.grid(row=3, column=0, sticky="w", pady=(6, 0))
         results_split.add(preview_frame, weight=1)
 
         panes.add(results_split, weight=2)
@@ -278,7 +267,6 @@ class AutoLayoutApp:
         materials = find_materials(material_root, order_number)
         self.materials = materials
         self.matches = apply_layout_rules(materials, rules)
-        self.groups = group_matches(self.matches)
         self.last_search_order = order_number
         self.last_material_root = material_root
         self.last_rule_signature = self._rule_signature(rules)
@@ -292,86 +280,59 @@ class AutoLayoutApp:
         self.order_entry.focus_set()
 
     def _update_search_status(self) -> None:
-        if not self.groups:
+        if not self.matches:
             self.status_label.configure(text="")
             return
         try:
             rules = self._rules_from_table()
         except ValueError:
             return
-        matched = {
-            match.rule.keyword
-            for group in self.groups
-            for match in group.variants
-            if match.rule is not None
-        }
+        matched = {match.rule.keyword for match in self.matches if match.rule is not None}
         missing: list[str] = []
         seen: set[str] = set()
         for rule in rules:
             if rule.keyword not in matched and rule.keyword not in seen:
                 missing.append(rule.keyword)
                 seen.add(rule.keyword)
-        count = len(self.groups)
+        count = len(self.matches)
         if missing:
             self.status_label.configure(
-                text=f"⚠ 找到 {count} 项素材，但规则【{'、'.join(missing)}】未匹配到素材，请确认是否漏件",
+                text=f"⚠ 找到 {count} 个素材，但规则【{'、'.join(missing)}】未匹配到素材，请确认是否漏件",
                 foreground="#c00000",
             )
         else:
-            self.status_label.configure(text=f"已找到 {count} 项素材", foreground="#1a7f37")
+            self.status_label.configure(text=f"已找到 {count} 个素材", foreground="#1a7f37")
 
     def _refresh_results(self) -> None:
         for item in self.results_tree.get_children():
             self.results_tree.delete(item)
         self.checked_items = set()
-        name_counts = Counter(group.name.lower() for group in self.groups)
-        for index, group in enumerate(self.groups):
-            item_id = f"group-{index}"
-            checked = group.selected.status == "ready"
+        name_counts = Counter(Path(match.material.path).name.lower() for match in self.matches)
+        for index, match in enumerate(self.matches):
+            rule = match.rule
+            path = Path(match.material.path)
+            item_id = f"match-{index}"
+            checked = match.status == "ready"
             if checked:
                 self.checked_items.add(item_id)
-            tags = ("duplicate",) if name_counts[group.name.lower()] > 1 else ()
-            self.results_tree.insert(
-                "",
-                tk.END,
-                iid=item_id,
-                values=self._group_row_values(group, checked),
-                tags=tags,
+            tags = ("duplicate",) if name_counts[path.name.lower()] > 1 else ()
+            values = (
+                _CHECKED if checked else _UNCHECKED,
+                match.material.file_type.value,
+                rule.keyword if rule else "",
+                self._format_number(rule.x) if rule else "",
+                self._format_number(rule.y) if rule else "",
+                self._format_number(rule.width) if rule else "",
+                self._format_number(rule.height) if rule else "",
+                self._format_number(rule.rotation) if rule else "",
+                match.status,
+                path.name,
+                str(path.parent),
             )
+            self.results_tree.insert("", tk.END, iid=item_id, values=values, tags=tags)
         self._update_preview()
 
-    def _group_row_values(self, group: MaterialGroup, checked: bool) -> tuple:
-        match = group.selected
-        rule = match.rule
-        path = Path(match.material.path)
-        return (
-            _CHECKED if checked else _UNCHECKED,
-            self._format_label(group),
-            rule.keyword if rule else "",
-            self._format_number(rule.x) if rule else "",
-            self._format_number(rule.y) if rule else "",
-            self._format_number(rule.width) if rule else "",
-            self._format_number(rule.height) if rule else "",
-            self._format_number(rule.rotation) if rule else "",
-            match.status,
-            path.name,
-            str(path.parent),
-        )
-
-    @staticmethod
-    def _format_label(group: MaterialGroup) -> str:
-        extension = Path(group.selected.material.path).suffix.lower().lstrip(".")
-        label = extension.upper() if extension else group.selected.material.file_type.value
-        extra = len(group.variants) - 1
-        if extra > 0:
-            label += f"  +{extra}"
-        return label
-
     def _on_results_click(self, event: tk.Event) -> str | None:
-        # Only the checkbox column reacts to a click; every other column just
-        # selects the row for preview. Switching the import format happens via
-        # the explicit radio buttons in the preview pane, so clicking around to
-        # inspect rows can never silently change which file gets engraved.
         if self.results_tree.identify_region(event.x, event.y) != "cell":
             return None
         if self.results_tree.identify_column(event.x) != "#1":
@@ -390,43 +351,13 @@ class AutoLayoutApp:
             self.checked_items.add(item)
             self.results_tree.set(item, "import", _CHECKED)
 
-    def _select_format(self, item: str, index: int) -> None:
-        group_index = self._group_index(item)
-        if group_index is None:
-            return
-        group = self.groups[group_index]
-        if not 0 <= index < len(group.variants):
-            return
-        group.selected_index = index
-        self.format_var.set(index)
-        self.results_tree.item(item, values=self._group_row_values(group, item in self.checked_items))
-        # Refresh only the image/info, not the selector, so the radio button the
-        # user just clicked is not destroyed mid-callback.
-        self._refresh_preview_image(group)
-
-    def _group_index(self, item: str) -> int | None:
-        try:
-            index = int(str(item).removeprefix("group-"))
-        except ValueError:
-            return None
-        if 0 <= index < len(self.groups):
-            return index
-        return None
-
     def _update_preview(self, _event: tk.Event | None = None) -> None:
-        item = self._selected_item()
-        group_index = self._group_index(item) if item else None
-        group = self.groups[group_index] if group_index is not None else None
-        self._render_format_selector(group, item)
-        self._refresh_preview_image(group)
-
-    def _refresh_preview_image(self, group: MaterialGroup | None) -> None:
-        if group is None:
+        match = self._selected_preview_match()
+        if match is None:
             self._preview_photo = None
             self.preview_image_label.configure(image="", text="点击文件查看预览")
             self.preview_info_label.configure(text="")
             return
-        match = group.selected
         path = Path(match.material.path)
         self.preview_info_label.configure(text=self._preview_info_text(path))
         source = self._resolve_preview_source(path, match.material.file_type)
@@ -446,26 +377,17 @@ class AutoLayoutApp:
         caption = "" if source == path else f"预览来源: {source.name}"
         self._set_preview_image(photo, caption)
 
-    def _render_format_selector(self, group: MaterialGroup | None, item: str | None) -> None:
-        for child in self.format_selector.winfo_children():
-            child.destroy()
-        if group is None or item is None or len(group.variants) <= 1:
-            return
-        ttk.Label(self.format_selector, text="导入格式:").pack(side="left")
-        self.format_var.set(group.selected_index)
-        for index, variant in enumerate(group.variants):
-            extension = Path(variant.material.path).suffix.lower().lstrip(".")
-            ttk.Radiobutton(
-                self.format_selector,
-                text=extension or variant.material.file_type.value,
-                value=index,
-                variable=self.format_var,
-                command=lambda i=index, it=item: self._select_format(it, i),
-            ).pack(side="left", padx=(4, 0))
-
-    def _selected_item(self) -> str | None:
+    def _selected_preview_match(self) -> LayoutMatch | None:
         selection = self.results_tree.selection()
-        return selection[0] if selection else None
+        if not selection:
+            return None
+        try:
+            match_index = int(str(selection[0]).removeprefix("match-"))
+        except ValueError:
+            return None
+        if not 0 <= match_index < len(self.matches):
+            return None
+        return self.matches[match_index]
 
     def _set_preview_image(self, photo: object, caption: str) -> None:
         self._preview_photo = photo
@@ -600,7 +522,6 @@ class AutoLayoutApp:
         if not self.materials:
             return
         self.matches = apply_layout_rules(self.materials, rules)
-        self.groups = group_matches(self.matches)
         self._refresh_results()
         self._update_search_status()
 
@@ -688,9 +609,12 @@ class AutoLayoutApp:
         for item in self.results_tree.get_children():
             if item not in self.checked_items:
                 continue
-            index = self._group_index(item)
-            if index is not None:
-                checked_matches.append(self.groups[index].selected)
+            try:
+                match_index = int(str(item).removeprefix("match-"))
+            except ValueError:
+                continue
+            if 0 <= match_index < len(self.matches):
+                checked_matches.append(self.matches[match_index])
         return checked_matches
 
     @staticmethod
