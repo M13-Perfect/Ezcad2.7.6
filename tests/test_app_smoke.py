@@ -263,7 +263,51 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 for item in items
                 if app.results_tree.set(item, "status") == "ready"
             ]
-            self.assertEqual(set(ready_items), app.checked_items)
+            # Only the first ready row is checked by default.
+            self.assertEqual(app.checked_items, {ready_items[0]})
+        finally:
+            root.destroy()
+
+    def test_default_checks_only_the_first_ready_row(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in ("4042176032-1.dxf", "4042176032-1.png", "4042176032-2.dxf"):
+                    (Path(tmp) / name).write_bytes(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            items = app.results_tree.get_children()
+            self.assertEqual(len(items), 3)
+            self.assertEqual(app.checked_items, {items[0]})
+            self.assertEqual(app.results_tree.set(items[0], "import"), "☑")
+            self.assertEqual(
+                {app.results_tree.set(item, "import") for item in items[1:]},
+                {"☐"},
+            )
+        finally:
+            root.destroy()
+
+    def test_type_column_shows_file_extension(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in ("4042176032-1.dxf", "4042176032-1.png", "4042176032-1.svg"):
+                    (Path(tmp) / name).write_bytes(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            types = [app.results_tree.set(item, "type") for item in app.results_tree.get_children()]
+            self.assertEqual(types, ["dxf", "png", "svg"])
         finally:
             root.destroy()
 
@@ -347,7 +391,8 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 app.search_materials()
 
             result_items = app.results_tree.get_children()
-            app._toggle_import_check(result_items[0])
+            # Default checks only the first row (first); also tick the third.
+            app._toggle_import_check(result_items[2])
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
@@ -362,7 +407,7 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             selected_matches = build_import_actions.call_args.args[0]
             self.assertEqual(
                 [Path(match.material.path).name for match in selected_matches],
-                [Path(second).name, Path(third).name],
+                [Path(first).name, Path(third).name],
             )
             automation.import_files.assert_called_once_with(build_import_actions.return_value)
         finally:
@@ -432,6 +477,9 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
             rows = [app.results_tree.item(item, "values") for item in app.results_tree.get_children()]
             self.assertEqual([row[RULE_COLUMN] for row in rows], ["front", "back"])
             self.assertEqual({row[STATUS_COLUMN] for row in rows}, {"ready"})
+
+            # Default checks only the first row; tick the second to import both.
+            app._toggle_import_check(app.results_tree.get_children()[1])
 
             with (
                 patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),

@@ -308,17 +308,23 @@ class AutoLayoutApp:
             self.results_tree.delete(item)
         self.checked_items = set()
         name_counts = Counter(Path(match.material.path).name.lower() for match in self.matches)
+        first_ready_checked = False
         for index, match in enumerate(self.matches):
             rule = match.rule
             path = Path(match.material.path)
             item_id = f"match-{index}"
-            checked = match.status == "ready"
+            # Default to importing only the first ready file; the operator ticks
+            # any additional files they actually need.
+            checked = not first_ready_checked and match.status == "ready"
             if checked:
                 self.checked_items.add(item_id)
+                first_ready_checked = True
+            extension = path.suffix.lower().lstrip(".")
+            type_label = extension or match.material.file_type.value
             tags = ("duplicate",) if name_counts[path.name.lower()] > 1 else ()
             values = (
                 _CHECKED if checked else _UNCHECKED,
-                match.material.file_type.value,
+                type_label,
                 rule.keyword if rule else "",
                 self._format_number(rule.x) if rule else "",
                 self._format_number(rule.y) if rule else "",
