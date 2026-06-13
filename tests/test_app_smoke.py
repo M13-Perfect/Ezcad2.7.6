@@ -2,6 +2,7 @@ import tkinter as tk
 import tempfile
 import unittest
 from pathlib import Path
+from tkinter import ttk
 from unittest.mock import patch
 
 try:
@@ -400,7 +401,49 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_clicking_format_column_cycles_to_alternate_format(self):
+    def test_selecting_a_format_changes_only_that_design_not_the_others(self):
+        root, app = self._build_app_with_rules(
+            LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
+            LayoutRule(keyword="back", x=20, y=0, width=10, height=10),
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name in (
+                    "4042176032-1.dxf",
+                    "4042176032-1.png",
+                    "4042176032-1.svg",
+                    "4042176032-2.dxf",
+                    "4042176032-2.png",
+                    "4042176032-2.svg",
+                ):
+                    (Path(tmp) / name).write_bytes(b"fake")
+
+                app.order_var.set("4042176032")
+                app.material_root_var.set(tmp)
+                app.search_materials()
+
+            rows = app.results_tree.get_children()
+            self.assertEqual(len(rows), 2)
+            # Both designs default to the preferred vector format.
+            self.assertEqual(app.results_tree.set(rows[0], "name"), "4042176032-1.dxf")
+            self.assertEqual(app.results_tree.set(rows[1], "name"), "4042176032-2.dxf")
+
+            # Switch only the back design to svg via the preview selector.
+            svg_index = next(
+                index
+                for index, variant in enumerate(app.groups[1].variants)
+                if variant.material.path.endswith(".svg")
+            )
+            app._select_format(rows[1], svg_index)
+
+            # The front design is untouched; only the back changed.
+            self.assertEqual(app.results_tree.set(rows[0], "name"), "4042176032-1.dxf")
+            self.assertEqual(app.results_tree.set(rows[1], "name"), "4042176032-2.svg")
+            self.assertEqual(app.groups[0].selected_index, 0)
+        finally:
+            root.destroy()
+
+    def test_preview_format_selector_lists_each_available_format(self):
         root, app = self._build_app_with_rules(
             LayoutRule(keyword="front", x=0, y=0, width=10, height=10),
         )
@@ -414,28 +457,16 @@ class AutoLayoutAppSmokeTests(unittest.TestCase):
                 app.search_materials()
 
             rows = app.results_tree.get_children()
-            self.assertEqual(len(rows), 1)
-            first_format = Path(app.groups[0].selected.material.path).name
-            self.assertEqual(first_format, "4042176032-1.dxf")  # vector preferred
+            app.results_tree.selection_set(rows[0])
+            app._update_preview()
 
-            app._cycle_group_format(rows[0])
-            self.assertNotEqual(Path(app.groups[0].selected.material.path).name, first_format)
-
-            with (
-                patch("ezcad_auto_layout.app.messagebox.askokcancel", return_value=True),
-                patch("ezcad_auto_layout.app.messagebox.showinfo"),
-                patch("ezcad_auto_layout.app.save_settings"),
-                patch("ezcad_auto_layout.app.build_import_actions") as build_import_actions,
-                patch("ezcad_auto_layout.app.EzcadAutomation"),
-            ):
-                app.confirm_and_import()
-
-            selected_matches = build_import_actions.call_args.args[0]
-            self.assertEqual(len(selected_matches), 1)
-            self.assertEqual(
-                Path(selected_matches[0].material.path).name,
-                Path(app.groups[0].selected.material.path).name,
-            )
+            radios = [
+                child
+                for child in app.format_selector.winfo_children()
+                if isinstance(child, ttk.Radiobutton)
+            ]
+            self.assertEqual(len(radios), 3)
+            self.assertEqual([radio.cget("text") for radio in radios], ["dxf", "png", "svg"])
         finally:
             root.destroy()
 

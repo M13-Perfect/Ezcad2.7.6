@@ -45,6 +45,7 @@ class AutoLayoutApp:
         self.order_var = tk.StringVar(master=root)
         self.material_root_var = tk.StringVar(master=root, value=self.settings.material_root)
         self.ezcad_exe_var = tk.StringVar(master=root, value=self.settings.ezcad_exe)
+        self.format_var = tk.IntVar(master=root)
 
         self._build_ui()
         self._load_rules_to_table()
@@ -97,7 +98,7 @@ class AutoLayoutApp:
         ttk.Button(actions, text="导入", command=self.confirm_and_import).pack(side="left", padx=(6, 0))
         ttk.Label(
             actions,
-            text="勾选=导入 · 点「格式」列切换 dxf/png/svg · 点其它列预览",
+            text="勾选=导入 · 选中某行后在右侧预览处选择导入格式",
             foreground="#666666",
         ).pack(side="right")
         self.status_label = ttk.Label(actions, text="")
@@ -157,6 +158,8 @@ class AutoLayoutApp:
         self.preview_image_label.grid(row=1, column=0, sticky="nsew", pady=(4, 4))
         self.preview_info_label = ttk.Label(preview_frame, justify="left", wraplength=300)
         self.preview_info_label.grid(row=2, column=0, sticky="ew")
+        self.format_selector = ttk.Frame(preview_frame)
+        self.format_selector.grid(row=3, column=0, sticky="w", pady=(6, 0))
         results_split.add(preview_frame, weight=1)
 
         panes.add(results_split, weight=2)
@@ -365,19 +368,19 @@ class AutoLayoutApp:
         return label
 
     def _on_results_click(self, event: tk.Event) -> str | None:
+        # Only the checkbox column reacts to a click; every other column just
+        # selects the row for preview. Switching the import format happens via
+        # the explicit radio buttons in the preview pane, so clicking around to
+        # inspect rows can never silently change which file gets engraved.
         if self.results_tree.identify_region(event.x, event.y) != "cell":
             return None
-        column = self.results_tree.identify_column(event.x)
+        if self.results_tree.identify_column(event.x) != "#1":
+            return None
         item = self.results_tree.identify_row(event.y)
         if not item:
             return None
-        if column == "#1":
-            self._toggle_import_check(item)
-            return "break"
-        if column == "#2":
-            self._cycle_group_format(item)
-            return "break"
-        return None
+        self._toggle_import_check(item)
+        return "break"
 
     def _toggle_import_check(self, item: str) -> None:
         if item in self.checked_items:
@@ -387,17 +390,19 @@ class AutoLayoutApp:
             self.checked_items.add(item)
             self.results_tree.set(item, "import", _CHECKED)
 
-    def _cycle_group_format(self, item: str) -> None:
-        index = self._group_index(item)
-        if index is None:
+    def _select_format(self, item: str, index: int) -> None:
+        group_index = self._group_index(item)
+        if group_index is None:
             return
-        group = self.groups[index]
-        if len(group.variants) <= 1:
+        group = self.groups[group_index]
+        if not 0 <= index < len(group.variants):
             return
-        group.selected_index = (group.selected_index + 1) % len(group.variants)
+        group.selected_index = index
+        self.format_var.set(index)
         self.results_tree.item(item, values=self._group_row_values(group, item in self.checked_items))
-        self.results_tree.selection_set(item)
-        self._update_preview()
+        # Refresh only the image/info, not the selector, so the radio button the
+        # user just clicked is not destroyed mid-callback.
+        self._refresh_preview_image(group)
 
     def _group_index(self, item: str) -> int | None:
         try:
@@ -409,12 +414,19 @@ class AutoLayoutApp:
         return None
 
     def _update_preview(self, _event: tk.Event | None = None) -> None:
-        match = self._selected_preview_match()
-        if match is None:
+        item = self._selected_item()
+        group_index = self._group_index(item) if item else None
+        group = self.groups[group_index] if group_index is not None else None
+        self._render_format_selector(group, item)
+        self._refresh_preview_image(group)
+
+    def _refresh_preview_image(self, group: MaterialGroup | None) -> None:
+        if group is None:
             self._preview_photo = None
             self.preview_image_label.configure(image="", text="点击文件查看预览")
             self.preview_info_label.configure(text="")
             return
+        match = group.selected
         path = Path(match.material.path)
         self.preview_info_label.configure(text=self._preview_info_text(path))
         source = self._resolve_preview_source(path, match.material.file_type)
@@ -434,14 +446,26 @@ class AutoLayoutApp:
         caption = "" if source == path else f"预览来源: {source.name}"
         self._set_preview_image(photo, caption)
 
-    def _selected_preview_match(self) -> LayoutMatch | None:
+    def _render_format_selector(self, group: MaterialGroup | None, item: str | None) -> None:
+        for child in self.format_selector.winfo_children():
+            child.destroy()
+        if group is None or item is None or len(group.variants) <= 1:
+            return
+        ttk.Label(self.format_selector, text="导入格式:").pack(side="left")
+        self.format_var.set(group.selected_index)
+        for index, variant in enumerate(group.variants):
+            extension = Path(variant.material.path).suffix.lower().lstrip(".")
+            ttk.Radiobutton(
+                self.format_selector,
+                text=extension or variant.material.file_type.value,
+                value=index,
+                variable=self.format_var,
+                command=lambda i=index, it=item: self._select_format(it, i),
+            ).pack(side="left", padx=(4, 0))
+
+    def _selected_item(self) -> str | None:
         selection = self.results_tree.selection()
-        if not selection:
-            return None
-        index = self._group_index(selection[0])
-        if index is None:
-            return None
-        return self.groups[index].selected
+        return selection[0] if selection else None
 
     def _set_preview_image(self, photo: object, caption: str) -> None:
         self._preview_photo = photo
