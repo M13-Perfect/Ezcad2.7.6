@@ -49,12 +49,15 @@ class ModelTests(unittest.TestCase):
         rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
         match = LayoutMatch(material=item, rule=rule)
         self.assertFalse(match.is_blocked)
+        self.assertTrue(match.is_importable)
         self.assertEqual(match.status, "ready")
 
-    def test_layout_match_reports_missing_rule_when_supported_material_has_no_rule(self):
+    def test_layout_match_missing_rule_is_importable_but_marked_missing(self):
+        # A supported file with no matching rule still imports (rule is optional).
         item = MaterialFile(path="C:/materials/ORDER_front.PNG", file_type=FileType.BITMAP)
         match = LayoutMatch(material=item, rule=None)
-        self.assertTrue(match.is_blocked)
+        self.assertFalse(match.is_blocked)
+        self.assertTrue(match.is_importable)
         self.assertEqual(match.status, "missing rule")
 
     def test_layout_match_reports_unsupported_before_rule_status(self):
@@ -62,6 +65,7 @@ class ModelTests(unittest.TestCase):
         rule = LayoutRule(keyword="front", x=1, y=2, width=3, height=4)
         match = LayoutMatch(material=item, rule=rule)
         self.assertTrue(match.is_blocked)
+        self.assertFalse(match.is_importable)
         self.assertEqual(match.status, "unsupported")
 
 

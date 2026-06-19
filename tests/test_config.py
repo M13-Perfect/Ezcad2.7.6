@@ -158,6 +158,43 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.rules[0].note, "Logo")
 
 
+    def test_always_on_top_defaults_true_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            # Older config without the field -> pinned by default.
+            path.write_text(
+                json.dumps(
+                    {
+                        "material_root": "C:/materials",
+                        "profiles": [{"name": "EZCAD", "exe_path": "C:/EZCAD/EzCad2.exe"}],
+                        "rules": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(load_settings(path).always_on_top)
+
+            save_settings(path, _settings(always_on_top=False))
+            self.assertFalse(load_settings(path).always_on_top)
+
+    def test_auto_center_defaults_false_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "material_root": "C:/materials",
+                        "profiles": [{"name": "EZCAD", "exe_path": "C:/EZCAD/EzCad2.exe"}],
+                        "rules": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse(load_settings(path).auto_center)
+
+            save_settings(path, _settings(auto_center=True))
+            self.assertTrue(load_settings(path).auto_center)
+
     def test_default_config_path_is_project_relative_from_source(self):
         with patch.object(sys, "frozen", False, create=True):
             self.assertEqual(config_module._default_config_path(), Path("config/settings.json"))

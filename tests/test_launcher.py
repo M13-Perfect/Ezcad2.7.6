@@ -8,7 +8,8 @@ class LauncherTests(unittest.TestCase):
 
         self.assertTrue(launcher.exists())
         content = launcher.read_text(encoding="utf-8")
-        self.assertIn(r"C:\msys64\ucrt64\bin\pythonw.exe", content)
+        self.assertIn("pythonw.exe", content)
+        self.assertIn("Python312", content)
         self.assertIn("main.py", content)
 
 

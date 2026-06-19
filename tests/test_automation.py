@@ -34,7 +34,9 @@ class AutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported key"):
             parse_hotkey("ctrl+nope")
 
-    def test_build_import_actions_skips_blocked_and_uses_configured_hotkeys(self):
+    def test_build_import_actions_skips_only_unsupported_and_uses_configured_hotkeys(self):
+        # A rule-less but supported file (order_side.png) is still imported; only
+        # the unsupported .txt is skipped.
         bitmap = MaterialFile(path="C:/materials/order_front.png", file_type=FileType.BITMAP)
         vector = MaterialFile(path="C:/materials/order_back.dxf", file_type=FileType.VECTOR)
         missing_rule = MaterialFile(path="C:/materials/order_side.png", file_type=FileType.BITMAP)
@@ -53,6 +55,7 @@ class AutomationTests(unittest.TestCase):
             [
                 ImportAction(file_path=bitmap.path, file_type=FileType.BITMAP, hotkey="ctrl+u"),
                 ImportAction(file_path=vector.path, file_type=FileType.VECTOR, hotkey="ctrl+shift+i"),
+                ImportAction(file_path=missing_rule.path, file_type=FileType.BITMAP, hotkey="ctrl+u"),
             ],
         )
 
@@ -183,6 +186,7 @@ class AutomationTests(unittest.TestCase):
                 return 303
 
         user32 = Mock()
+        user32.IsIconic.return_value = False
         user32.SetForegroundWindow.return_value = 0
 
         with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
@@ -192,7 +196,45 @@ class AutomationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Failed to activate EZCAD window"):
                 automation.focus_ezcad_window()
 
-        user32.ShowWindow.assert_called_once_with(303, 9)
+        user32.SetForegroundWindow.assert_called_once_with(303)
+
+    def test_focus_ezcad_window_unminimizes_minimized_window(self):
+        # A minimized EZCAD must be restored so it can receive the import keys.
+        class ExistingWindowAutomation(EzcadAutomation):
+            def find_ezcad_window(self):
+                return 303
+
+        user32 = Mock()
+        user32.IsIconic.return_value = True
+        user32.SetForegroundWindow.return_value = 1
+
+        with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
+            windll.user32 = user32
+            automation = ExistingWindowAutomation("C:/ezcad/EZCAD2.exe")
+
+            automation.focus_ezcad_window()
+
+        user32.ShowWindow.assert_called_once_with(303, 9)  # SW_RESTORE
+        user32.SetForegroundWindow.assert_called_once_with(303)
+
+    def test_focus_ezcad_window_leaves_maximized_window_unchanged(self):
+        # Regression: a maximized/normal EZCAD must NOT be SW_RESTORE'd, or it
+        # shrinks to its restored size and breaks the seamless ("无感") import.
+        class ExistingWindowAutomation(EzcadAutomation):
+            def find_ezcad_window(self):
+                return 303
+
+        user32 = Mock()
+        user32.IsIconic.return_value = False
+        user32.SetForegroundWindow.return_value = 1
+
+        with patch.object(ezcad_automation.ctypes, "windll", create=True) as windll:
+            windll.user32 = user32
+            automation = ExistingWindowAutomation("C:/ezcad/EZCAD2.exe")
+
+            automation.focus_ezcad_window()
+
+        user32.ShowWindow.assert_not_called()
         user32.SetForegroundWindow.assert_called_once_with(303)
 
     def test_ensure_started_focuses_existing_window(self):
@@ -235,7 +277,11 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(ctx.exception.exe_path, "C:/ezcad/EzCad2.exe")
         self.assertEqual(automation.focus_calls, 0)
 
-    def test_import_files_focuses_before_each_action(self):
+    def test_import_files_hides_dialog_between_hotkey_and_paste(self):
+        # Each file: focus EZCAD -> snapshot windows -> send hotkey -> hide the
+        # Open dialog that pops up -> paste path + confirm. The dialog-suppress
+        # step must sit between the hotkey and the paste so the picker is gone
+        # before the operator could ever see it.
         class RecordingAutomation(EzcadAutomation):
             def __init__(self):
                 super().__init__("C:/ezcad/EZCAD2.exe")
@@ -244,8 +290,15 @@ class AutomationTests(unittest.TestCase):
             def focus_ezcad_window(self):
                 self.calls.append(("focus",))
 
+            def _snapshot_windows(self):
+                self.calls.append(("snapshot",))
+                return set()
+
             def _send_hotkey(self, hotkey):
                 self.calls.append(("hotkey", hotkey))
+
+            def _suppress_open_dialog(self, before):
+                self.calls.append(("suppress",))
 
             def _paste_file_path_and_confirm(self, file_path):
                 self.calls.append(("paste", file_path))
@@ -271,13 +324,87 @@ class AutomationTests(unittest.TestCase):
             automation.calls,
             [
                 ("focus",),
+                ("snapshot",),
                 ("hotkey", "ctrl+w"),
+                ("suppress",),
                 ("paste", "C:/materials/order_front.png"),
                 ("focus",),
+                ("snapshot",),
                 ("hotkey", "ctrl+b"),
+                ("suppress",),
                 ("paste", "C:/materials/order_back.dxf"),
             ],
         )
+
+    def test_import_files_centers_after_each_when_auto_center_on(self):
+        class RecordingAutomation(EzcadAutomation):
+            def __init__(self):
+                super().__init__("C:/ezcad/EZCAD2.exe")
+                self.calls = []
+
+            def focus_ezcad_window(self):
+                self.calls.append(("focus",))
+
+            def _snapshot_windows(self):
+                return set()
+
+            def _send_hotkey(self, hotkey):
+                self.calls.append(("hotkey", hotkey))
+
+            def _suppress_open_dialog(self, before):
+                pass
+
+            def _paste_file_path_and_confirm(self, file_path):
+                self.calls.append(("paste", file_path))
+
+            def center_selected_at_origin(self):
+                self.calls.append(("center",))
+                return True
+
+        actions = [
+            ImportAction(file_path="a.png", file_type=FileType.BITMAP, hotkey="ctrl+w"),
+            ImportAction(file_path="b.dxf", file_type=FileType.VECTOR, hotkey="ctrl+b"),
+        ]
+        automation = RecordingAutomation()
+
+        with patch("ezcad_auto_layout.ezcad_automation.time.sleep"):
+            automation.import_files(actions, auto_center=True)
+
+        self.assertEqual(
+            automation.calls,
+            [
+                ("focus",), ("hotkey", "ctrl+w"), ("paste", "a.png"), ("center",),
+                ("focus",), ("hotkey", "ctrl+b"), ("paste", "b.dxf"), ("center",),
+            ],
+        )
+
+    def test_suppress_open_dialog_moves_ezcad_dialog_off_screen(self):
+        # The new top-level window owned by the EZCAD process (its Open dialog)
+        # is moved far off-screen; unrelated new windows are left alone.
+        class DialogAutomation(EzcadAutomation):
+            def __init__(self):
+                super().__init__(r"C:/ezcad/EzCad2.exe")
+                self.moved = []
+
+            def _snapshot_windows(self):
+                # 303 existed before; 707 (EZCAD dialog) and 808 (other) are new.
+                return {303, 707, 808}
+
+            def _window_process_image(self, hwnd):
+                return {
+                    707: r"C:\ezcad\EzCad2.exe",
+                    808: r"C:\Windows\explorer.exe",
+                }.get(hwnd, "")
+
+            def _move_window_offscreen(self, hwnd):
+                self.moved.append(hwnd)
+
+        automation = DialogAutomation()
+
+        with patch("ezcad_auto_layout.ezcad_automation.time.sleep"):
+            automation._suppress_open_dialog(before={303})
+
+        self.assertEqual(automation.moved, [707])
 
 
 if __name__ == "__main__":

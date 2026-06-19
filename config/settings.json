@@ -1,24 +1,15 @@
 {
-  "ezcad_exe": "C:\\Users\\Administrator\\Desktop\\2.7.6定制版\\EzCad2.exe",
   "material_root": "C:/Users/Administrator/Desktop/ERP/决策硬币",
-  "rules": [
+  "active_profile": "EZCAD",
+  "always_on_top": true,
+  "auto_center": false,
+  "profiles": [
     {
-      "keyword": "front",
-      "x": 0.0,
-      "y": 0.0,
-      "width": 10.0,
-      "height": 10.0,
-      "rotation": 0.0,
-      "note": "front sample"
-    },
-    {
-      "keyword": "back",
-      "x": 20.0,
-      "y": 0.0,
-      "width": 10.0,
-      "height": 10.0,
-      "rotation": 0.0,
-      "note": "back sample"
+      "name": "EZCAD",
+      "exe_path": "C:/Users/Administrator/Desktop/2.7.6定制版/EzCad2.exe",
+      "vector_hotkey": "ctrl+b",
+      "bitmap_hotkey": "ctrl+w"
     }
-  ]
+  ],
+  "rules": []
 }

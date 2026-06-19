@@ -12,12 +12,13 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
 Write-Host "Installing build dependencies into Python 3.12..."
-py -3.12 -m pip install --disable-pip-version-check pillow pyinstaller
+py -3.12 -m pip install --disable-pip-version-check pillow pyinstaller customtkinter
 
 Write-Host "Building with PyInstaller (one-folder, windowed)..."
 py -3.12 -m PyInstaller `
     --noconfirm --clean --windowed `
     --name EzcadAutoLayout `
+    --collect-all customtkinter `
     --hidden-import PIL.ImageTk `
     --exclude-module PIL.AvifImagePlugin `
     main.py

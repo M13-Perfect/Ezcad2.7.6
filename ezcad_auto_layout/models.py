@@ -61,8 +61,21 @@ class LayoutMatch:
     rule: LayoutRule | None = None
 
     @property
+    def is_importable(self) -> bool:
+        """Whether this file can be sent to the engraving software at all.
+
+        Only the file *type* matters. A supported vector/bitmap is importable
+        even when no layout rule matched it — the rule is optional metadata that
+        does not position anything, so a missing rule must NOT block import.
+        Only unsupported types (e.g. .txt) genuinely cannot be imported.
+        """
+        return self.material.file_type is not FileType.UNSUPPORTED
+
+    @property
     def is_blocked(self) -> bool:
-        return self.rule is None or self.material.file_type is FileType.UNSUPPORTED
+        # "Blocked" == cannot be imported. A missing rule no longer blocks it;
+        # only an unsupported file type does.
+        return not self.is_importable
 
     @property
     def status(self) -> str:

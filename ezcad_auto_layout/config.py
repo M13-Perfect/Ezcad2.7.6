@@ -59,6 +59,13 @@ class Settings:
     rules: list[LayoutRule] = field(default_factory=list)
     profiles: list[EngravingProfile] = field(default_factory=list)
     active_profile: str = ""
+    # Keep the compact scan window pinned above the engraving software so the
+    # operator can click it and scan without hunting for it. Persisted so the
+    # choice survives restarts.
+    always_on_top: bool = True
+    # After importing, auto-place each object at the field origin (居中) by
+    # driving EZCAD's 变换 dialog. Off by default — opt in per shop.
+    auto_center: bool = False
 
     @property
     def active(self) -> EngravingProfile | None:
@@ -136,6 +143,8 @@ def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     return {
         "material_root": settings.material_root,
         "active_profile": settings.active_profile,
+        "always_on_top": settings.always_on_top,
+        "auto_center": settings.auto_center,
         "profiles": [asdict(profile) for profile in settings.profiles],
         "rules": [asdict(rule) for rule in settings.rules],
     }
@@ -158,6 +167,8 @@ def _clone_settings(settings: Settings) -> Settings:
         ],
         profiles=[_clone_profile(profile) for profile in settings.profiles],
         active_profile=settings.active_profile,
+        always_on_top=settings.always_on_top,
+        auto_center=settings.auto_center,
     )
 
 
@@ -185,6 +196,8 @@ def load_settings(path: str | Path = DEFAULT_CONFIG_PATH) -> Settings:
         rules=rules,
         profiles=profiles,
         active_profile=active_profile,
+        always_on_top=bool(data.get("always_on_top", True)),
+        auto_center=bool(data.get("auto_center", False)),
     )
 
 
